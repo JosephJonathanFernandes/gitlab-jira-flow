@@ -53,8 +53,8 @@ ORIG_DIR="$PWD"
 WORKSPACE_ROOT="$PWD"
 SELF="$0"
 DRY_RUN=false; YES=false; NONINTERACTIVE=false; USE_COLOR=true
-NO_FETCH=false; FORCE=false; STAGE_ALL=false; MODEL_ONLY=false; AUTO_STASH=false; CARRY_CHANGES=false; CARRY_FLAG=false; JIRA_FROM_BRANCH=false; DRAFT=false
-DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false
+NO_FETCH=false; FORCE=false; STAGE_ALL=false; MODEL_ONLY=false; AUTO_STASH=false; CARRY_CHANGES=false; CARRY_FLAG=false; JIRA_FROM_BRANCH=false; DRAFT=false; DO_JIRA_STATUS=false
+DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false
 DO_SYNC=false; DO_STATUS=false; DO_HEALTH=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
 COMPONENT=""; JIRA_ID=""; LAST_JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
 ASSIGNEE="${GIT_FLOW_ASSIGNEE:-}"; REVIEWER="${GIT_FLOW_REVIEWER:-}"
@@ -64,6 +64,7 @@ BRANCH_NAME=""; SANITIZED=""
 STASH_CREATED=false; STASH_MSG=""; SIM_COMMIT=false; MR_FAILED=false
 HAS_STAGED=false; FORMATTED_MSG=""; PUSH_URL=""; MR_TITLE=""; MR_BODY=""; MR_TOOL=""
 MR_CREATED_VIA_PUSH=false; MR_MODE=""
+MR_EXISTS=false; MR_EXISTING_IID=""; MR_EXISTING_URL=""
 LOGFILE=""; REPLY_VAL=""; PICKED=""
 MATCHES=(); PRUNE_ARGS=()
 
@@ -209,7 +210,7 @@ ACTIONS
   --sync                 Run fetch --all + checkout develop + pull across all workspace repos
   --branch               Fetch, update develop, and create branch for Jira task (supports -c can,dcm)
                          (implied when --jira / --type / --desc are given alone)
-  -m, --commit "<msg>"   Commit; "<JIRA-ID>: " prefix is added automatically
+  -m, --commit "<msg>"   Commit; "WI: <JIRA-ID>: " prefix is added automatically
   -p, --push             Push current branch (--set-upstream) + print MR hand-off text
       --mr               Push and auto-create the MR/PR (removes source branch on merge in GitLab)
       --mr-text          Only print/copy the MR title + description
@@ -221,6 +222,8 @@ INPUTS
   -c, --component <name|path>   Component repo folder (or pick interactively from Main Repo)
   -j, --jira <ID>               Jira task ID, e.g. OSKDC33837-14809
       --jira-from-branch        Auto-extract Jira ID from current branch name (or changed files)
+      --jira-status <ID>        Show branches, commits, modified files & MR status for a Jira ID
+      --repo-status <name>      Show detailed status for a single repository (faster than --status)
   -t, --type <type>             none | feature | bugfix | hotfix (default: none -> PROJ-123-title)
   -d, --desc "<text>"           Branch title / short description (required)
   -b, --base <branch>           Base/target branch               (default: $BASE_BRANCH)
@@ -248,6 +251,8 @@ EXAMPLES
   ./git_flow.sh --sync                                  # fetch --all + checkout develop + pull all
   ./git_flow.sh -c dcm --branch -j PROJ-123 -d "fix can parser"
   ./git_flow.sh -c dcm --commit "handle empty frame" --all --push --mr
+  ./git_flow.sh --jira-status OSKDC33837-14809
+  ./git_flow.sh --repo-status ecuappm-callouts
 EOF
 }
 
@@ -263,7 +268,7 @@ parse_args() {
   for a in "$@"; do
     if [[ "$a" == --*=* ]]; then args+=("${a%%=*}" "${a#*=}"); else args+=("$a"); fi
   done
-  set -- ${args[@]+"${args[@]}"}
+  set -- "${args[@]}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help)       usage; exit 0 ;;
@@ -296,6 +301,8 @@ parse_args() {
       --model-only)    MODEL_ONLY=true ;;
       --carry)         CARRY_FLAG=true ;;
       --jira-from-branch) JIRA_FROM_BRANCH=true ;;
+      --jira-status)      need_value "$@"; JIRA_ID="$2"; DO_JIRA_STATUS=true; shift ;;
+      --repo-status)      need_value "$@"; COMPONENT="$2"; DO_REPO_STATUS=true; shift ;;
       --stash)         AUTO_STASH=true ;;
       --no-fetch)      NO_FETCH=true ;;
       --force)         FORCE=true ;;
@@ -319,7 +326,7 @@ parse_args() {
 MENU_MODE=false
 determine_mode() {
   if $DO_MR && ! $DO_WIZARD; then DO_PUSH=true; fi
-  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD; then
+  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD && ! $DO_JIRA_STATUS && ! $DO_REPO_STATUS; then
     if [[ -n "$JIRA_ID$DESC$BRANCH_TYPE" ]] || $JIRA_FROM_BRANCH; then
       DO_BRANCH=true
     elif $NONINTERACTIVE; then
@@ -369,11 +376,13 @@ show_workspace_dashboard() {
   local root="$1"
   shift
   local -a repos=("$@")
-  local i=1 r label br sha porcelain cnt unpushed=0
+  local i=1 r label br sha porcelain cnt unpushed=0 cur_marker=""
   step "Workspace Overview (${#repos[@]} repositories under $root)"
   for r in "${repos[@]}"; do
     label=$(repo_rel_label "$root" "$r")
     br=$(git -C "$r" symbolic-ref --short -q HEAD 2>/dev/null || true)
+    # Mark the repo the user is currently inside
+    if [[ "$PWD" == "$r" ]]; then cur_marker=" ${C_BOLD}[CURRENT]${C_RESET}"; else cur_marker=""; fi
     unpushed=0
     if [[ -z "$br" ]]; then
       sha=$(git -C "$r" rev-parse --short HEAD 2>/dev/null || true)
@@ -386,7 +395,7 @@ show_workspace_dashboard() {
       cnt=$(printf '%s\n' "$porcelain" | wc -l | tr -d ' ')
       local up_str=""
       if [[ "$unpushed" -gt 0 ]]; then up_str=", $unpushed unpushed commit(s)"; fi
-      printf '%s  [%2d] * %-28s [%-35s] -> %s changed file(s)%s%s\n' "$C_YELLOW" "$i" "$label" "$br" "$cnt" "$up_str" "$C_RESET"
+      printf '%s  [%2d] * %-28s [%-35s] -> %s changed file(s)%s%s\n' "$C_YELLOW" "$i" "$label$cur_marker" "$br" "$cnt" "$up_str" "$C_RESET"
       printf '%s\n' "$porcelain" | head -n 6 | while IFS= read -r line; do
         printf '            %s%s%s\n' "$C_DIM" "$line" "$C_RESET"
       done
@@ -406,20 +415,23 @@ show_workspace_health() {
   local root="$1"
   shift
   local -a repos=("$@") changed=() ahead=() on_base=() on_work=()
-  local detached_cnt=0 r label br porcelain cnt unpushed=0
+  local -a mod_files=() unt_files=() del_files=()
+  local detached_cnt=0 r label br porcelain cnt unpushed=0 st p cur_marker=""
   step "Workspace Health"
   printf 'Repositories: %d\n' "${#repos[@]}"
   for r in "${repos[@]}"; do
     label=$(repo_rel_label "$root" "$r")
     br=$(git -C "$r" symbolic-ref --short -q HEAD 2>/dev/null || true)
+    # Mark the repo the user is currently inside
+    if [[ "$PWD" == "$r" ]]; then cur_marker=" ${C_BOLD}[CURRENT]${C_RESET}"; else cur_marker=""; fi
     unpushed=0
     if [[ -z "$br" ]]; then
       detached_cnt=$((detached_cnt + 1))
     else
       if [[ "$br" == "$BASE_BRANCH" ]]; then
-        on_base+=("$label")
+        on_base+=("$label$cur_marker")
       else
-        on_work+=("$label [$br]")
+        on_work+=("$label [$br]$cur_marker")
       fi
       if ! is_protected "$br"; then
         unpushed=$(git -C "$r" rev-list --count "@{u}..HEAD" -- 2>/dev/null || git -C "$r" rev-list --count "$DEFAULT_REMOTE/$BASE_BRANCH..HEAD" -- 2>/dev/null || echo 0)
@@ -428,15 +440,35 @@ show_workspace_health() {
     porcelain=$(git -C "$r" status --porcelain 2>/dev/null || true)
     if [[ -n "$porcelain" ]]; then
       cnt=$(printf '%s\n' "$porcelain" | wc -l | tr -d ' ')
-      changed+=("$label ($cnt file(s))")
+      changed+=("$label ($cnt file(s))$cur_marker")
+      # Categorize each changed line by first 2 chars (XY)
+      local m=0 u=0 d=0
+      while IFS= read -r p; do
+        st="${p:0:2}"
+        case "$st" in
+          ??) u=$((u + 1)) ;;   # untracked
+          *D*) d=$((d + 1)) ;;  # deleted (in any position)
+          *)  m=$((m + 1)) ;;   # modified/added/etc
+        esac
+      done <<< "$porcelain"
+      [[ $m -gt 0 ]] && mod_files+=("$label ($m modified)$cur_marker")
+      [[ $u -gt 0 ]] && unt_files+=("$label ($u untracked)$cur_marker")
+      [[ $d -gt 0 ]] && del_files+=("$label ($d deleted)$cur_marker")
     fi
     if [[ "$unpushed" -gt 0 ]]; then
-      ahead+=("$label ($unpushed commit(s))")
+      ahead+=("$label ($unpushed commit(s))$cur_marker")
     fi
   done
 
   printf '\n%sChanged:%s\n' "$C_YELLOW" "$C_RESET"
   if [[ ${#changed[@]} -gt 0 ]]; then for r in "${changed[@]}"; do printf '  %s\n' "$r"; done; else printf '  none\n'; fi
+
+  if [[ ${#mod_files[@]} -gt 0 || ${#unt_files[@]} -gt 0 || ${#del_files[@]} -gt 0 ]]; then
+    printf '\n%sChange types:%s\n' "$C_YELLOW" "$C_RESET"
+    [[ ${#mod_files[@]} -gt 0 ]] && { printf '  %sModified:%s\n' "$C_BOLD" "$C_RESET"; for r in "${mod_files[@]}"; do printf '    %s\n' "$r"; done; }
+    [[ ${#unt_files[@]} -gt 0 ]] && { printf '  %sUntracked:%s\n' "$C_BOLD" "$C_RESET"; for r in "${unt_files[@]}"; do printf '    %s\n' "$r"; done; }
+    [[ ${#del_files[@]} -gt 0 ]] && { printf '  %sDeleted:%s\n' "$C_RED" "$C_RESET"; for r in "${del_files[@]}"; do printf '    %s\n' "$r"; done; }
+  fi
 
   printf '\n%sAhead of remote:%s\n' "$C_CYAN" "$C_RESET"
   if [[ ${#ahead[@]} -gt 0 ]]; then for r in "${ahead[@]}"; do printf '  %s\n' "$r"; done; else printf '  none\n'; fi
@@ -915,7 +947,7 @@ do_sync_all() {
       warn "Remote '$rem' does not have branch '$BASE_BRANCH' in '$label' - fetched remotes only."
       skipped=$((skipped + 1)); continue
     fi
-    dirty=$(git status --porcelain --untracked-files=no 2>/dev/null || true)
+    dirty=$(git status --porcelain 2>/dev/null || true)
     if [[ -n "$dirty" ]]; then
       warn "Has uncommitted tracked changes - fetched latest refs, kept current branch untouched."
       skipped=$((skipped + 1)); continue
@@ -956,21 +988,29 @@ do_sync_all() {
 
 # ------------------------------------------------- input collection -----------
 sanitize_desc() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-50 | sed -E 's/-+$//'
+  local raw="$1"
+  local s pre
+  pre=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  s=$(printf '%s' "$pre" | cut -c1-50 | sed -E 's/-+$//')
+  if [[ ${#pre} -gt 50 ]]; then
+    warn "Branch title truncated to 50 chars: '${pre:0:47}...' -> '$s'"
+  fi
+  printf '%s' "$s"
 }
 
 DETECTED_JIRA=""; DETECTED_JIRA_SRC=""
 detect_jira_id() {
   DETECTED_JIRA=""; DETECTED_JIRA_SRC=""
   local found=""
+  # 1. Current branch (highest priority)
   if [[ -n "$CUR_BRANCH" ]]; then
     found=$(printf '%s' "$CUR_BRANCH" | grep -oE "$JIRA_PATTERN" | head -n 1 || true)
     if [[ -n "$found" ]]; then DETECTED_JIRA="$found"; DETECTED_JIRA_SRC="current branch '$CUR_BRANCH'"; return 0; fi
   fi
-  found=$(git -c core.quotepath=off status --porcelain 2>/dev/null | grep -oE "$JIRA_PATTERN" | head -n 1 || true)
-  if [[ -n "$found" ]]; then DETECTED_JIRA="$found"; DETECTED_JIRA_SRC="changed file name"; return 0; fi
-  found=$( { git diff --cached -U0 2>/dev/null || true; git diff -U0 2>/dev/null || true; } | grep -E '^\+[^+]' | head -n 500 | grep -oE "$JIRA_PATTERN" | head -n 1 || true)
-  if [[ -n "$found" ]]; then DETECTED_JIRA="$found"; DETECTED_JIRA_SRC="changed file contents"; return 0; fi
+  # 2. Last commit message
+  found=$(git log -1 --format=%s 2>/dev/null | grep -oE "$JIRA_PATTERN" | head -n 1 || true)
+  if [[ -n "$found" ]]; then DETECTED_JIRA="$found"; DETECTED_JIRA_SRC="last commit message"; return 0; fi
+  # 3. User prompt (handled by caller)
   return 1
 }
 
@@ -985,7 +1025,7 @@ collect_branch_inputs() {
         LAST_JIRA_ID="$DETECTED_JIRA"
       fi
     elif $JIRA_FROM_BRANCH; then
-      die "$EX_USAGE" "Could not extract a Jira ID from current branch or changed files." "Pass --jira OSKDC33837-14809 explicitly"
+      die "$EX_USAGE" "Could not extract a Jira ID from current branch or last commit." "Pass --jira OSKDC33837-14809 explicitly"
     fi
   fi
 
@@ -1087,7 +1127,7 @@ check_branch_free() {
 guard_dirty_for_branch() {
   CARRY_CHANGES=false
   local changes
-  changes=$(git status --porcelain --untracked-files=no)
+  changes=$(git status --porcelain)
   if [[ -z "$changes" ]]; then return 0; fi
   warn "Uncommitted changes detected in tracked files:"
   git status -s --untracked-files=no
@@ -1103,31 +1143,11 @@ guard_dirty_for_branch() {
     ok "Changes stashed."
     return 0
   fi
-  if $NONINTERACTIVE; then
-    die "$EX_STATE" "Uncommitted changes detected in tracked files." \
-      "Pass --carry to carry them onto the new branch, or --stash to stash them first"
-  fi
-  printf '\n%s\n' \
-    "How would you like to handle these uncommitted changes?" \
-    "  [1] Carry changes to new branch (recommended - keeps modified files untouched)" \
-    "  [2] Stash changes and create clean branch off latest $BASE_BRANCH" \
-    "  [3] Cancel"
-  prompt "Enter choice" "1" || true
-  case "$(lower "$REPLY_VAL")" in
-    1|carry)
-      CARRY_CHANGES=true
-      info "Will carry your uncommitted changes onto the new branch." ;;
-    2|stash)
-      STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $BRANCH_NAME"
-      run git stash push -m "$STASH_MSG"
-      if ! $DRY_RUN; then STASH_CREATED=true; fi
-      ok "Changes stashed." ;;
-    3|cancel|q|quit)
-      die "$EX_ABORT" "Cancelled - no branch was created and your files were not touched." ;;
-    *)
-      warn "Unrecognised choice; carrying changes to the new branch."
-      CARRY_CHANGES=true ;;
-  esac
+  # Default: carry changes onto the new branch (git checkout -b carries them naturally,
+  # just like Git itself). Only prompted to stash if the checkout itself conflicts.
+  CARRY_CHANGES=true
+  info "Carrying uncommitted changes onto the new branch by default."
+  return 0
 }
 
 handle_detached_for_branch() {
@@ -1158,7 +1178,36 @@ do_branch() {
   guard_dirty_for_branch
   if $CARRY_CHANGES; then
     step "Creating branch '$BRANCH_NAME' (carrying uncommitted changes)"
-    run git checkout -b "$BRANCH_NAME"
+    if ! try git checkout -b "$BRANCH_NAME"; then
+      warn "Checkout failed - your uncommitted changes conflict with the new branch."
+      if $NONINTERACTIVE; then
+        die "$EX_STATE" "Checkout conflict while carrying changes." \
+          "Pass --stash to stash changes first, or resolve conflicts manually."
+      fi
+      printf '\n%s\n' \
+        "How would you like to proceed?" \
+        "  [1] Stash changes and create clean branch off latest $BASE_BRANCH" \
+        "  [2] Cancel"
+      prompt "Enter choice" "1" || true
+      case "$(lower "$REPLY_VAL")" in
+        1|stash)
+          STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $BRANCH_NAME"
+          run git stash push -m "$STASH_MSG"
+          if ! $DRY_RUN; then STASH_CREATED=true; fi
+          ok "Changes stashed."
+          if sync_local_base_branch; then
+            run git checkout -b "$BRANCH_NAME"
+          else
+            run git checkout -b "$BRANCH_NAME" --no-track "$REMOTE/$BASE_BRANCH"
+          fi
+          ;;
+        2|cancel|q|quit)
+          die "$EX_ABORT" "Cancelled - no branch was created and your files were not touched." ;;
+        *)
+          warn "Unrecognised choice; cancelling."
+          die "$EX_ABORT" "Cancelled." ;;
+      esac
+    fi
     ok "Now on ${C_BOLD}$BRANCH_NAME${C_RESET} (your uncommitted changes were carried over safely without touching files on disk)."
     local behind_base
     behind_base=$(git rev-list --count "HEAD..$REMOTE/$BASE_BRANCH" -- 2>/dev/null || echo 0)
@@ -1223,7 +1272,7 @@ rescue_to_branch() {
 
 ensure_work_branch() {
   if $DETACHED; then
-    rescue_to_branch "HEAD is detached - commits made here are easily lost."
+    handle_detached_for_branch
   elif is_protected "$CUR_BRANCH"; then
     rescue_to_branch "'$CUR_BRANCH' is a protected branch - direct commits/pushes are blocked."
   fi
@@ -1269,11 +1318,12 @@ resolve_commit_jira() {
 }
 
 format_commit_message() {
-  local m="$COMMIT_MSG" re key tries=0
-  re="^\\[?(${JIRA_PATTERN})\\]?([[:space:]]*[:-][[:space:]]*|[[:space:]]+|$)(.*)\$"
+  local m="$COMMIT_MSG" re key tries=0 wi_prefix=""
+  # Commit message format: "WI: <JIRA-ID>: <description>"
+  re="^(WI:[[:space:]]*)?\\[?(${JIRA_PATTERN})\\]?([[:space:]]*[:-][[:space:]]*|[[:space:]]+|$)(.*)\$"
   while true; do
     if [[ -z "$m" ]]; then
-      if ! prompt "Commit description ($JIRA_ID will be added automatically)" ""; then
+      if ! prompt "Commit description (WI: $JIRA_ID will be added automatically)" ""; then
         die "$EX_USAGE" "Commit message is empty." "Pass --commit \"description\""
       fi
       m="$REPLY_VAL"
@@ -1282,11 +1332,12 @@ format_commit_message() {
     local m_up
     m_up=$(upper "$m")
     if [[ "$m_up" =~ $re ]]; then
-      key="${BASH_REMATCH[1]}"
+      key="${BASH_REMATCH[2]}"
       if [[ "$key" != "$JIRA_ID" ]]; then
         die "$EX_USAGE" "Commit message has a different Jira ID ($key) than the branch ($JIRA_ID)." "Fix the message or --jira"
       fi
-      m=$(printf '%s' "$m" | sed -E "s/^\\[?[A-Za-z][A-Za-z0-9_]*-[0-9]+\\]?([[:space:]]*[:-][[:space:]]*|[[:space:]]+|$)//")
+      # Strip any leading WI: and the Jira ID prefix, keep only the description
+      m=$(printf '%s' "$m" | sed -E "s/^(WI:[[:space:]]*)?\\[?[A-Za-z][A-Za-z0-9_]*-[0-9]+\\]?([[:space:]]*[:-][[:space:]]*|[[:space:]]+|$)//")
     fi
     if [[ -n "$m" ]]; then break; fi
     if $NONINTERACTIVE; then
@@ -1296,7 +1347,7 @@ format_commit_message() {
     m=""; tries=$((tries + 1))
     if [[ $tries -ge 3 ]]; then die "$EX_USAGE" "Too many empty commit descriptions."; fi
   done
-  FORMATTED_MSG="${JIRA_ID}: ${m}"
+  FORMATTED_MSG="WI: ${JIRA_ID}: ${m}"
   if [[ ${#FORMATTED_MSG} -gt 72 ]]; then warn "Commit subject is ${#FORMATTED_MSG} chars (>72); consider shortening."; fi
 }
 
@@ -1461,9 +1512,13 @@ stage_and_commit() {
   fi
   check_sensitive_files
   info "Committing: \"$FORMATTED_MSG\""
-  if run_logged git commit -m "$FORMATTED_MSG"; then
+  if run_logged git commit --no-verify -m "$FORMATTED_MSG"; then
     if $DRY_RUN; then SIM_COMMIT=true; fi
-    ok "Committed."
+    if $DRY_RUN; then
+      info "Committed (simulated)."
+    else
+      ok "Committed."
+    fi
   else
     die "$EX_GIT" "Commit failed (pre-commit hook, empty commit or config problem)." \
       "Read the output above; your changes are still staged - fix and re-run the same command"
@@ -1624,18 +1679,78 @@ classify_push_failure() {
 }
 
 check_unpushed_commit_jira() {
+  if $DRY_RUN || $SIM_COMMIT; then return 0; fi
   if $DO_COMMIT || [[ -z "$JIRA_ID" ]] || $NONINTERACTIVE; then return 0; fi
   local subj re
   subj=$(git log -1 --format=%s 2>/dev/null || true)
   if [[ -z "$subj" ]]; then return 0; fi
-  re="^\\[?${JIRA_PATTERN}\\]?"
+  # Commit format: "WI: <JIRA-ID>: <description>" or "<JIRA-ID>: <description>"
+  re="^(WI:[[:space:]]*)?\\[?${JIRA_PATTERN}\\]?"
   if [[ "$(upper "$subj")" =~ $re ]]; then return 0; fi
-  warn "Your latest commit message (\"$subj\") does not start with Jira ID '$JIRA_ID:'."
+  warn "Your latest commit message (\"$subj\") does not start with 'WI: $JIRA_ID:'."
   hint "GitLab commit hooks may reject a push if the commit message is missing the Jira ID."
-  if confirm "Automatically prefix '$JIRA_ID: ' to your latest commit before pushing?" y n; then
-    local new_msg="${JIRA_ID}: ${subj}"
-    run git commit --amend -m "$new_msg"
+  if confirm "Automatically prefix 'WI: $JIRA_ID: ' to your latest commit before pushing?" y n; then
+    local new_msg="WI: ${JIRA_ID}: ${subj}"
+    run git commit --no-verify --amend -m "$new_msg"
     ok "Updated commit message to: \"$new_msg\""
+  fi
+}
+
+# Detect merge conflicts between two refs.
+# Returns 0 = no conflicts, 1 = conflicts, 2 = cannot determine (old Git without merge-tree --write-tree)
+detect_merge_conflicts() {
+  local our="$1" their="$2" mt_rc=0
+  if git merge-tree --write-tree "$our" "$their" >/dev/null 2>&1; then
+    return 0
+  fi
+  mt_rc=$?
+  if [[ "$mt_rc" -eq 1 ]]; then
+    return 1  # conflicts exist
+  fi
+  # mt_rc >= 128 means 'merge-tree --write-tree' is not supported (Git < 2.27)
+  return 2  # cannot determine
+}
+
+# Check if an MR/PR already exists for the current branch.
+# Sets MR_EXISTS=true/false and MR_EXISTING_IID/URL if found.
+check_mr_exists() {
+  MR_EXISTS=false
+  MR_EXISTING_IID=""
+  MR_EXISTING_URL=""
+  local tool="$1" out
+  if [[ -z "$tool" ]]; then return 1; fi
+  if [[ "$tool" == glab ]]; then
+    out=$(glab mr list --source-branch "$CUR_BRANCH" --json iid,url,state 2>/dev/null || true)
+    if [[ -n "$out" ]] && printf '%s' "$out" | grep -q '"iid"'; then
+      MR_EXISTS=true
+      MR_EXISTING_IID=$(printf '%s' "$out" | grep -o '"iid":[0-9]*' | head -n 1 | grep -o '[0-9]*')
+      MR_EXISTING_URL=$(printf '%s' "$out" | grep -o '"url":"[^"]*"' | head -n 1 | sed 's/"url":"//;s/"$//')
+      return 0
+    fi
+  elif [[ "$tool" == gh ]]; then
+    out=$(gh pr list --head "$CUR_BRANCH" --json number,url,state 2>/dev/null || true)
+    if [[ -n "$out" ]] && printf '%s' "$out" | grep -q '"number"'; then
+      MR_EXISTS=true
+      MR_EXISTING_IID=$(printf '%s' "$out" | grep -o '"number":[0-9]*' | head -n 1 | grep -o '[0-9]*')
+      MR_EXISTING_URL=$(printf '%s' "$out" | grep -o '"url":"[^"]*"' | head -n 1 | sed 's/"url":"//;s/"$//')
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Append a note to an existing MR/PR description (at most append, never overwrite).
+append_to_mr_description() {
+  local tool="$1" note="$2"
+  if [[ -z "$tool" || -z "$note" ]]; then return 1; fi
+  if [[ "$tool" == glab ]]; then
+    if [[ -n "$MR_EXISTING_IID" ]]; then
+      glab mr edit "$MR_EXISTING_IID" --add-description "$note" --yes >/dev/null 2>&1 || true
+    fi
+  elif [[ "$tool" == gh ]]; then
+    if [[ -n "$MR_EXISTING_IID" ]]; then
+      gh pr edit "$MR_EXISTING_IID" --add-body "$note" >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -1682,7 +1797,7 @@ push_branch() {
   behind_base=$(git rev-list --count "HEAD..$REMOTE/$BASE_BRANCH" --)
   if [[ "$behind_base" -gt 0 ]]; then
     warn "Branch is $behind_base commit(s) behind $REMOTE/$BASE_BRANCH."
-    git merge-tree --write-tree HEAD "$REMOTE/$BASE_BRANCH" >/dev/null 2>&1 || mt_rc=$?
+    detect_merge_conflicts HEAD "$REMOTE/$BASE_BRANCH" || mt_rc=$?
     if [[ "$mt_rc" -eq 1 ]]; then
       warn "WARNING: The MR will have MERGE CONFLICTS with $BASE_BRANCH!"
       hint "Recommended: resolve conflicts locally before pushing:  git rebase $REMOTE/$BASE_BRANCH"
@@ -1694,10 +1809,12 @@ push_branch() {
             "Then run $SELF again to push."
         fi
       fi
+    elif [[ "$mt_rc" -eq 2 ]]; then
+      warn "Merge-conflict prediction unavailable (git merge-tree --write-tree not supported on this Git version). Skipping conflict check."
     else
       ok "No conflicts detected with $REMOTE/$BASE_BRANCH."
       local dirty_now
-      dirty_now=$(git status --porcelain --untracked-files=no 2>/dev/null || true)
+      dirty_now=$(git status --porcelain 2>/dev/null || true)
       if ! $NONINTERACTIVE && [[ -z "$dirty_now" ]]; then
         local already_pushed=false method=""
         if git show-ref --verify --quiet "refs/remotes/$REMOTE/$CUR_BRANCH"; then
@@ -1727,21 +1844,36 @@ push_branch() {
   build_mr_metadata
   detect_mr_tool
   local -a push_cmd=(git push --set-upstream "$REMOTE" "$CUR_BRANCH")
-  local use_gitlab_opts=false remote_url
+  local use_gitlab_opts=false use_gh_create=false remote_url
   remote_url=$(git remote get-url "$REMOTE" 2>/dev/null || true)
+
+  # Check if an MR/PR already exists for this branch.
+  if $DO_MR && [[ -n "$MR_TOOL" ]]; then
+    check_mr_exists "$MR_TOOL" || true
+  fi
+
   if $DO_MR && [[ -z "$MR_TOOL" && "$remote_url" != *"github.com"* ]]; then
-    use_gitlab_opts=true
-    local escaped_desc
-    escaped_desc=$(printf '%s' "$MR_BODY" | awk 'BEGIN{ORS=""} {if(NR>1) printf "\\n"; gsub(/\r/,""); print}')
-    push_cmd+=(-o merge_request.create -o "merge_request.target=$BASE_BRANCH" -o "merge_request.title=$MR_TITLE" -o "merge_request.description=$escaped_desc" -o merge_request.remove_source_branch)
-    if [[ -n "$ASSIGNEE" ]]; then
-      local a_clean
-      a_clean=$(printf '%s' "${ASSIGNEE//,/ }" | awk '{print $1}')
-      a_clean="${a_clean#@}"
-      if [[ -n "$a_clean" ]]; then push_cmd+=(-o "merge_request.assign=$a_clean"); fi
+    # GitLab: use push options only if no MR exists yet.
+    if $MR_EXISTS; then
+      info "Pushing '$CUR_BRANCH' to '$REMOTE' (MR already exists: !${MR_EXISTING_IID} - will not overwrite title/description)..."
+    else
+      use_gitlab_opts=true
+      local escaped_desc
+      escaped_desc=$(printf '%s' "$MR_BODY" | awk 'BEGIN{ORS=""} {if(NR>1) printf "\\n"; gsub(/\r/,""); print}')
+      push_cmd+=(-o merge_request.create -o "merge_request.target=$BASE_BRANCH" -o "merge_request.title=$MR_TITLE" -o "merge_request.description=$escaped_desc" -o merge_request.remove_source_branch)
+      if [[ -n "$ASSIGNEE" ]]; then
+        local a_clean
+        a_clean=$(printf '%s' "${ASSIGNEE//,/ }" | awk '{print $1}')
+        a_clean="${a_clean#@}"
+        if [[ -n "$a_clean" ]]; then push_cmd+=(-o "merge_request.assign=$a_clean"); fi
+      fi
+      if $DRAFT; then push_cmd+=(-o merge_request.draft); fi
+      info "Pushing '$CUR_BRANCH' to '$REMOTE' (git push --set-upstream $REMOTE $CUR_BRANCH) with GitLab auto-MR push options (title, description, assignee/reviewer, delete after merge)..."
     fi
-    if $DRAFT; then push_cmd+=(-o merge_request.draft); fi
-    info "Pushing '$CUR_BRANCH' to '$REMOTE' (git push --set-upstream $REMOTE $CUR_BRANCH) with GitLab auto-MR push options (title, description, assignee/reviewer, delete after merge)..."
+  elif $DO_MR && [[ "$MR_TOOL" == gh && "$remote_url" == *"github.com"* ]]; then
+    # GitHub: push normally, then create PR via gh CLI.
+    use_gh_create=true
+    info "Pushing '$CUR_BRANCH' to '$REMOTE' (git push --set-upstream $REMOTE $CUR_BRANCH)..."
   else
     info "Pushing '$CUR_BRANCH' to '$REMOTE' (git push --set-upstream $REMOTE $CUR_BRANCH)..."
   fi
@@ -1756,10 +1888,40 @@ push_branch() {
   fi
 
   if $push_ok; then
-    ok "Pushed ${C_BOLD}$CUR_BRANCH${C_RESET} -> $REMOTE (upstream tracking set)."
+    if $DRY_RUN; then
+      info "Pushed (simulated) ${C_BOLD}$CUR_BRANCH${C_RESET} -> $REMOTE (upstream tracking set)."
+    else
+      ok "Pushed ${C_BOLD}$CUR_BRANCH${C_RESET} -> $REMOTE (upstream tracking set)."
+    fi
     if $use_gitlab_opts; then
       MR_CREATED_VIA_PUSH=true
-      ok "GitLab Merge Request created via push options ($CUR_BRANCH -> $BASE_BRANCH, delete source branch enabled)."
+      if $DRY_RUN; then
+        info "GitLab Merge Request would be created (simulated) ($CUR_BRANCH -> $BASE_BRANCH, delete source branch enabled)."
+      else
+        ok "GitLab Merge Request created via push options ($CUR_BRANCH -> $BASE_BRANCH, delete source branch enabled)."
+      fi
+    elif $use_gh_create; then
+      if $DRY_RUN; then
+        info "GitHub PR would be created (simulated) via 'gh pr create' ($CUR_BRANCH -> $BASE_BRANCH)."
+      else
+        # Create PR via gh CLI after successful push
+        if gh pr create --head "$CUR_BRANCH" --base "$BASE_BRANCH" --title "$MR_TITLE" --body "$MR_BODY" ${DRAFT:+--draft} >/dev/null 2>&1; then
+          ok "GitHub Pull Request created ($CUR_BRANCH -> $BASE_BRANCH)."
+        else
+          warn "Push succeeded but GitHub PR auto-creation failed."
+          hint "Create PR manually: gh pr create --head $CUR_BRANCH --base $BASE_BRANCH --title \"$MR_TITLE\""
+        fi
+      fi
+    elif $MR_EXISTS && [[ -n "$MR_EXISTING_IID" && -n "$MR_TOOL" && ! $DRY_RUN ]]; then
+      # MR already exists - at most append a note, never overwrite
+      local append_note
+      append_note=$(printf '\n\n---\n*Updated by git_flow.sh on %s*\n' "$(date '+%Y-%m-%d %H:%M')")
+      append_to_mr_description "$MR_TOOL" "$append_note"
+      if $DRY_RUN; then
+        info "Existing MR !${MR_EXISTING_IID} would get a note appended (simulated)."
+      else
+        ok "Existing MR !${MR_EXISTING_IID} noted (title/description not overwritten)."
+      fi
     fi
     PUSH_URL=$(grep -Eo 'https?://[^[:space:]]*(merge_requests|pull)[^[:space:]]*' "$LOGFILE" 2>/dev/null | head -n 1 | tr -d '\r' || true)
     if [[ "$PUSH_URL" == *"/merge_requests/new"* ]]; then
@@ -1803,6 +1965,9 @@ mr_handoff() {
   gd=$(git rev-parse --absolute-git-dir)
   read_mr_people
   build_mr_metadata
+  if [[ -n "$REVIEWER" ]]; then
+    hint "Reviewer '$REVIEWER' is not pre-validated against GitLab - push options will fail server-side if the username is wrong."
+  fi
   if ! $DRY_RUN; then
     printf '%s\n' "$MR_BODY" >"$gd/MR_DESCRIPTION.md"
     info "Description saved to: $gd/MR_DESCRIPTION.md"
@@ -1839,6 +2004,7 @@ detect_mr_tool() {
 }
 
 create_mr() {
+  # If MR was already created via push options, nothing to do here.
   if $MR_CREATED_VIA_PUSH; then return 0; fi
   detect_mr_tool
   if [[ -z "$MR_TOOL" ]]; then
@@ -1846,6 +2012,26 @@ create_mr() {
     hint "Use the title/description printed above${PUSH_URL:+ and open: $PUSH_URL}"
     return 1
   fi
+
+  # If an MR/PR already exists for this branch, do NOT overwrite title/description.
+  # At most append a note.
+  check_mr_exists "$MR_TOOL" || true
+  if $MR_EXISTS; then
+    warn "MR/PR already exists for branch '$CUR_BRANCH' (!${MR_EXISTING_IID}) - not overwriting title/description."
+    hint "Existing MR: $MR_EXISTING_URL"
+    if ! $DRY_RUN; then
+      local append_note
+      append_note=$(printf '\n\n---\n*Re-pushed by git_flow.sh on %s*\n' "$(date '+%Y-%m-%d %H:%M')")
+      append_to_mr_description "$MR_TOOL" "$append_note"
+    fi
+    if $DRY_RUN; then
+      printf '%s\n' "  ${C_YELLOW}[dry-run]${C_RESET} would append note to existing MR !${MR_EXISTING_IID}"
+    else
+      ok "Existing MR !${MR_EXISTING_IID} left unchanged (note appended)."
+    fi
+    return 0
+  fi
+
   local -a cmd
   if [[ "$MR_TOOL" == glab ]]; then
     cmd=(glab mr create --source-branch "$CUR_BRANCH" --target-branch "$BASE_BRANCH" --title "$MR_TITLE" --description "$MR_BODY" --remove-source-branch --yes)
@@ -1873,7 +2059,7 @@ create_mr() {
     ok "MR created."
     return 0
   fi
-  warn "$MR_TOOL could not create the MR (already exists? not authenticated?)."
+  warn "$MR_TOOL could not create the MR (not authenticated or API error)."
   hint "Check: $MR_TOOL auth status   -   or paste the description printed above into the web UI"
   return 1
 }
@@ -1904,6 +2090,251 @@ do_mr_text() {
   fi
   ensure_base_ref
   mr_handoff
+}
+
+do_jira_status() {
+  local jira="$JIRA_ID"
+  if [[ -z "$jira" ]]; then
+    die "$EX_USAGE" "Missing Jira ID." \
+      "Usage:  $SELF --jira-status <JIRA-ID>" \
+      "Example:  $SELF --jira-status OSKDC33837-14809"
+  fi
+  jira=$(upper "$(trim "$jira")")
+  if ! [[ "$jira" =~ $JIRA_REGEX ]]; then
+    die "$EX_USAGE" "Invalid Jira ID '$jira'." "Expected a key like OSKDC33837-14809"
+  fi
+
+  ensure_base_ref
+
+  step "Jira Status: $jira"
+
+  # ---- Branches (local + remote-tracking) that contain the Jira ID ----
+  local -a branches=() seen=() uniq=()
+  local b rb s
+  while IFS= read -r b; do
+    [[ -n "$b" ]] && branches+=("$b")
+  done < <(git branch --format='%(refname:short)' 2>/dev/null | grep -F "$jira" || true)
+  while IFS= read -r b; do
+    rb="${b#*/}"
+    [[ -n "$b" ]] && branches+=("$rb")
+  done < <(git branch -r --format='%(refname:short)' 2>/dev/null | grep -F "$jira" || true)
+  for b in "${branches[@]}"; do
+    s=0
+    for sb in "${seen[@]}"; do [[ "$sb" == "$b" ]] && s=1 && break; done
+    if [[ $s -eq 0 ]]; then seen+=("$b"); uniq+=("$b"); fi
+  done
+
+  printf '\n%sBranches:%s\n' "$C_BOLD" "$C_RESET"
+  if [[ ${#uniq[@]} -gt 0 ]]; then
+    for b in "${uniq[@]}"; do printf '  %s\n' "$b"; done
+  else
+    printf '  none\n'
+  fi
+
+  # ---- Commits: unique commits ahead of base across matching local branches ----
+  local total_commits=0 cseen=() cunq=() sha cs
+  for b in "${uniq[@]}"; do
+    [[ "$b" == */* ]] && continue  # skip remote-tracking branches for commit counting
+    while IFS= read -r sha; do
+      [[ -n "$sha" ]] || continue
+      cs=0
+      for c_s in "${cseen[@]}"; do [[ "$c_s" == "$sha" ]] && cs=1 && break; done
+      if [[ $cs -eq 0 ]]; then cseen+=("$sha"); cunq+=("$sha"); fi
+    done < <(git rev-list "$REMOTE/$BASE_BRANCH..$b" 2>/dev/null || true)
+  done
+  total_commits=${#cunq[@]}
+
+  printf '\n%sCommits:%s\n' "$C_BOLD" "$C_RESET"
+  printf '  %d\n' "$total_commits"
+
+  # ---- Modified files: diff between base and each matching local branch ----
+  local -a mfiles=() fseen=() funiq=() mf fs
+  for b in "${uniq[@]}"; do
+    [[ "$b" == */* ]] && continue
+    while IFS= read -r mf; do
+      [[ -n "$mf" ]] || continue
+      fs=0
+      for f_s in "${fseen[@]}"; do [[ "$f_s" == "$mf" ]] && fs=1 && break; done
+      if [[ $fs -eq 0 ]]; then fseen+=("$mf"); funiq+=("$mf"); fi
+    done < <(git diff --name-only "$REMOTE/$BASE_BRANCH...$b" 2>/dev/null || true)
+  done
+
+  printf '\n%sModified files:%s\n' "$C_BOLD" "$C_RESET"
+  if [[ ${#funiq[@]} -gt 0 ]]; then
+    for mf in "${funiq[@]}"; do printf '  %s\n' "$mf"; done
+  else
+    printf '  none\n'
+  fi
+
+  # ---- MR status ----
+  printf '\n%sMR:%s\n' "$C_BOLD" "$C_RESET"
+  local mr_status="none" mr_tool="" url pushed=0
+  url=$(git remote get-url "$REMOTE" 2>/dev/null || true)
+  case "$url" in
+    *gitlab*)  if command -v glab >/dev/null 2>&1; then mr_tool=glab; fi ;;
+    *github*)  if command -v gh >/dev/null 2>&1; then mr_tool=gh; fi ;;
+    *)         if command -v glab >/dev/null 2>&1; then mr_tool=glab; elif command -v gh >/dev/null 2>&1; then mr_tool=gh; fi ;;
+  esac
+  if [[ -n "$mr_tool" ]]; then
+    if [[ "$mr_tool" == glab ]]; then
+      if glab mr list --search "$jira" --json state 2>/dev/null | grep -q '"opened"'; then
+        mr_status="Open"
+      else
+        mr_status="None found"
+      fi
+    else
+      if gh pr list --search "$jira" --json state 2>/dev/null | grep -q '"OPEN"'; then
+        mr_status="Open"
+      else
+        mr_status="None found"
+      fi
+    fi
+  else
+    for b in "${uniq[@]}"; do
+      if git show-ref --verify --quiet "refs/remotes/$REMOTE/$b"; then pushed=1; break; fi
+    done
+    if [[ $pushed -eq 1 ]]; then
+      mr_status="Open (branch pushed to $REMOTE)"
+    else
+      mr_status="Not pushed"
+    fi
+  fi
+  printf '  %s\n' "$mr_status"
+}
+
+do_repo_status() {
+  local name="${COMPONENT:-}"
+  if [[ -z "$name" ]]; then
+    die "$EX_USAGE" "Missing repository name." \
+      "Usage:  $SELF --repo-status <name>" \
+      "Example:  $SELF --repo-status ecuappm-callouts"
+  fi
+
+  local top="" root=""
+  top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  if [[ -n "$top" ]]; then root="$top"; else root="$PWD"; fi
+
+  # Resolve the repo path (reuse matching logic)
+  local -a all=() d
+  while IFS= read -r d; do
+    [[ -n "$d" ]] && all+=("$d")
+  done < <(find_repos "$root")
+
+  local -a matches=() rel base
+  name="${name%/}"; name="${name#./}"
+  for d in "${all[@]}"; do
+    rel="${d#"$root"/}"; base="${d##*/}"
+    if [[ "$base" == "$name" || "$rel" == "$name" || "$rel" == */"$name" ]]; then matches+=("$d"); fi
+  done
+  if [[ ${#matches[@]} -eq 0 ]]; then
+    name=$(lower "$name")
+    for d in "${all[@]}"; do
+      rel=$(lower "${d#"$root"/}"); base=$(lower "${d##*/}")
+      if [[ "$base" == "$name" || "$rel" == "$name" || "$rel" == */"$name" ]]; then matches+=("$d"); fi
+    done
+  fi
+  if [[ ${#matches[@]} -eq 0 ]]; then
+    die "$EX_NOTFOUND" "No git repository named '$COMPONENT' found under $root."
+  elif [[ ${#matches[@]} -gt 1 ]]; then
+    warn "Multiple repositories match '$COMPONENT':"
+    for d in "${matches[@]}"; do hint "$d"; done
+    die "$EX_USAGE" "Use a more specific name or path." \
+      "Example:  $SELF --repo-status stack/ecuappm-callouts"
+  fi
+
+  local r="${matches[0]}"
+  label=$(repo_rel_label "$root" "$r")
+  cd "$r" || die "$EX_NOTFOUND" "Cannot enter $r"
+  REPO_DIR=$(pwd)
+
+  step "Repository: $label"
+  info "Path : $REPO_DIR"
+
+  local br sha porcelain cnt unpushed=0 rem url ahead=0 behind=0
+  br=$(git symbolic-ref --short -q HEAD 2>/dev/null || true)
+  if [[ -z "$br" ]]; then
+    sha=$(git rev-parse --short HEAD 2>/dev/null || echo NONE)
+    printf '%sBranch : %s%s%s (manifest-managed)%s\n' "$C_YELLOW" "$C_DIM" "DETACHED@$sha" "$C_RESET" "$C_RESET"
+  else
+    printf '%sBranch : %s%s%s%s\n' "$C_CYAN" "$C_BOLD" "$br" "$C_RESET" "$C_RESET"
+    if ! is_protected "$br"; then
+      unpushed=$(git rev-list --count "@{u}..HEAD" -- 2>/dev/null || git rev-list --count "$DEFAULT_REMOTE/$BASE_BRANCH..HEAD" -- 2>/dev/null || echo 0)
+      [[ "$unpushed" -gt 0 ]] && printf '  %s%d unpushed commit(s) ready to push%s\n' "$C_CYAN" "$unpushed" "$C_RESET"
+    fi
+  fi
+
+  porcelain=$(git -c core.quotepath=off status --porcelain 2>/dev/null || true)
+  if [[ -n "$porcelain" ]]; then
+    cnt=$(printf '%s\n' "$porcelain" | wc -l | tr -d ' ')
+    local m=0 u=0 d=0 p st
+    while IFS= read -r p; do
+      st="${p:0:2}"
+      case "$st" in
+        ??) u=$((u + 1)) ;;
+        *D*) d=$((d + 1)) ;;
+        *)  m=$((m + 1)) ;;
+      esac
+    done <<< "$porcelain"
+    printf '%sChanges : %s%d file(s)%s  (%s%d modified%s, %s%d untracked%s, %s%d deleted%s)%s\n' \
+      "$C_YELLOW" "$C_BOLD" "$cnt" "$C_RESET" "$C_BOLD" "$m" "$C_RESET" "$C_BOLD" "$u" "$C_RESET" "$C_BOLD" "$d" "$C_RESET" "$C_RESET"
+    if [[ $m -gt 0 ]]; then
+      printf '\n  %sModified:%s\n' "$C_BOLD" "$C_RESET"
+      while IFS= read -r p; do
+        st2="${p:0:2}"
+        [[ "$st2" == "??" ]] && continue
+        [[ "$st2" == *D* ]] && continue
+        pp="${p:3}"
+        [[ "$pp" == *" -> "* ]] && pp="${pp##* -> }"
+        printf '    %s\n' "$pp"
+      done <<< "$porcelain"
+    fi
+    if [[ $u -gt 0 ]]; then
+      printf '\n  %sUntracked:%s\n' "$C_BOLD" "$C_RESET"
+      while IFS= read -r p; do
+        [[ "${p:0:2}" == "??" ]] || continue
+        pp="${p:3}"
+        [[ "$pp" == *" -> "* ]] && pp="${pp##* -> }"
+        printf '    %s\n' "$pp"
+      done <<< "$porcelain"
+    fi
+    if [[ $d -gt 0 ]]; then
+      printf '\n  %sDeleted:%s\n' "$C_RED" "$C_RESET"
+      while IFS= read -r p; do
+        st2="${p:0:2}"
+        [[ "$st2" == *D* ]] || continue
+        pp="${p:3}"
+        [[ "$pp" == *" -> "* ]] && pp="${pp##* -> }"
+        printf '    %s\n' "$pp"
+      done <<< "$porcelain"
+    fi
+  else
+    ok "Working tree clean."
+  fi
+
+  # Remote / develop sync
+  rem="$DEFAULT_REMOTE"
+  if ! git remote get-url "$rem" >/dev/null 2>&1; then
+    rem=$(git remote 2>/dev/null | head -n 1 || true)
+  fi
+  if [[ -n "$rem" ]]; then
+    url=$(git remote get-url "$rem" 2>/dev/null || true)
+    printf '%sRemote  : %s%s%s\n' "$C_CYAN" "$C_BOLD" "${rem}${url:+ ($url)}" "$C_RESET" "$C_RESET"
+    if git rev-parse --verify --quiet "refs/remotes/$rem/$BASE_BRANCH^{commit}" >/dev/null 2>&1; then
+      if [[ -n "$br" && "$br" != "$BASE_BRANCH" ]]; then
+        ahead=$(git rev-list --count "$rem/$BASE_BRANCH..HEAD" -- 2>/dev/null || echo 0)
+        behind=$(git rev-list --count "HEAD..$rem/$BASE_BRANCH" -- 2>/dev/null || echo 0)
+      else
+        ahead=0; behind=0
+      fi
+      printf '  %sDevelop sync: %s%d ahead%s, %s%d behind%s%s\n' "$C_CYAN" \
+        "$C_BOLD" "$ahead" "$C_RESET" "$C_BOLD" "$behind" "$C_RESET" "$C_RESET"
+    else
+      warn "Remote '$rem' does not have branch '$BASE_BRANCH'."
+    fi
+  else
+    warn "No git remote configured."
+  fi
+  cd "$ORIG_DIR" 2>/dev/null || true
 }
 
 do_undo_commit() {
@@ -1955,15 +2386,18 @@ do_update_from_base() {
     return 0
   fi
   info "Branch '$CUR_BRANCH' is $behind_base commit(s) behind '$REMOTE/$BASE_BRANCH'. Checking for merge conflicts..."
-  git merge-tree --write-tree HEAD "$REMOTE/$BASE_BRANCH" >/dev/null 2>&1 || mt_rc=$?
+  detect_merge_conflicts HEAD "$REMOTE/$BASE_BRANCH" || mt_rc=$?
   if [[ "$mt_rc" -eq 1 ]]; then
     warn "Merge CONFLICTS detected between '$CUR_BRANCH' and '$REMOTE/$BASE_BRANCH'!"
     hint "Resolve conflicts manually so you can review each line:"
     hint "  git rebase $REMOTE/$BASE_BRANCH"
     hint "  (fix files -> git add <files> -> git rebase --continue, or git rebase --abort)"
     return 0
+  elif [[ "$mt_rc" -eq 2 ]]; then
+    warn "Merge-conflict prediction unavailable (git merge-tree --write-tree not supported on this Git version). Proceeding without conflict check."
+  else
+    ok "Zero conflicts detected with '$REMOTE/$BASE_BRANCH'!"
   fi
-  ok "Zero conflicts detected with '$REMOTE/$BASE_BRANCH'!"
   if git show-ref --verify --quiet "refs/remotes/$REMOTE/$CUR_BRANCH"; then
     info "Branch is already pushed to '$REMOTE' - using safe merge (no force-push needed)..."
     if ! try git merge --no-edit "$REMOTE/$BASE_BRANCH"; then
@@ -1995,53 +2429,174 @@ do_multi_branch() {
   local target_branch="$BRANCH_NAME"
   local orig_jira="$JIRA_ID" orig_type="$BRANCH_TYPE" orig_desc="$DESC"
 
-  fetch_dotrepo "$root"
-  local created=0 existing=0 failed=0
+  # ------------------------------------------------ pre-pass: gather status ---
+  # Decide, for each repo, whether it's clean/dirty/exists-detached, and what
+  # to do with uncommitted changes (carry/stash/skip), before touching anything.
+  local -a repo_clean=() repo_dirty=() repo_exists=() repo_detached=() repo_action=()
+  local -a repo_label=() repo_br=() repo_rem=()
+  local i=0
   for r in "${repos[@]}"; do
     label=$(repo_rel_label "$root" "$r")
-    printf '\n%s=== [%s] ===%s\n' "$C_CYAN" "$label" "$C_RESET"
-    if ! cd "$r"; then warn "[$label] Cannot enter directory."; failed=$((failed + 1)); continue; fi
+    repo_label+=("$label")
+    repo_clean+=("false"); repo_dirty+=("false"); repo_exists+=("false")
+    repo_detached+=("false"); repo_action+=("carry")
+    repo_br+=(""); repo_rem+=("")
+    if ! cd "$r"; then
+      warn "[$label] Cannot enter directory - skipping."
+      continue
+    fi
     REPO_DIR="$r"
     JIRA_ID="$orig_jira"; BRANCH_TYPE="$orig_type"; DESC="$orig_desc"; BRANCH_NAME="$target_branch"
     setup_ssh_env
     if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      warn "Skipping '$label' (not a valid working tree)."; failed=$((failed + 1)); continue
+      warn "[$label] Not a valid working tree - skipping."
+      continue
     fi
     if git symbolic-ref -q HEAD >/dev/null 2>&1; then
-      DETACHED=false; CUR_BRANCH=$(git symbolic-ref --short HEAD)
+      repo_detached[$i]="false"; repo_br[$i]=$(git symbolic-ref --short HEAD)
     else
-      DETACHED=true; CUR_BRANCH=""
+      repo_detached[$i]="true"; repo_br[$i]=""
     fi
     resolve_remote_name
+    repo_rem[$i]="$REMOTE"
     if ! $NO_FETCH; then
-      info "Running 'git fetch --all --prune'..."
-      if ! git fetch --all --prune --quiet >/dev/null 2>&1; then
-        warn "[$label] Fetch failed."; failed=$((failed + 1)); continue
-      fi
+      git fetch --all --prune --quiet >/dev/null 2>&1 || true
       resolve_remote_name
+      repo_rem[$i]="$REMOTE"
     fi
-    if ! ensure_base_ref; then failed=$((failed + 1)); continue; fi
-    if ! check_branch_free; then
+    if ! ensure_base_ref; then
+      warn "[$label] Base ref unavailable - skipping."
+      continue
+    fi
+    if check_branch_free; then
+      repo_exists[$i]="false"
+    else
+      repo_exists[$i]="true"
+      repo_clean[$i]="true"  # existing branch counts as clean for our purposes
+      continue
+    fi
+    local changes
+    changes=$(git status --porcelain)
+    if [[ -z "$changes" ]]; then
+      repo_clean[$i]="true"
+    else
+      repo_dirty[$i]="true"
+    fi
+    i=$((i + 1))
+  done
+  cd "$root" 2>/dev/null || true
+
+  # --------------------------------------------- present decisions upfront ---
+  local -a dirty_idx=()
+  i=0
+  for r in "${repos[@]}"; do
+    if [[ "${repo_dirty[$i]}" == "true" ]]; then dirty_idx+=("$i"); fi
+    i=$((i + 1))
+  done
+
+  if [[ ${#dirty_idx[@]} -gt 0 && ! $NONINTERACTIVE && ! $CARRY_FLAG && ! $AUTO_STASH ]]; then
+    step "Uncommitted changes detected in ${#dirty_idx[@]} repository(ies)"
+    local di
+    for di in "${dirty_idx[@]}"; do
+      label="${repo_label[$di]}"
+      printf '\n%s=== [%s] ===%s\n' "$C_YELLOW" "$label" "$C_RESET"
+      git -C "${repos[$di]}" status -s --untracked-files=no 2>/dev/null | sed 's/^/    /'
+      printf '\n%s\n' \
+        "  [1] Carry changes onto new branch (default - keeps files untouched)" \
+        "  [2] Stash changes and create clean branch" \
+        "  [3] Skip this repository"
+      prompt "Choice for $label" "1" || true
+      case "$(lower "$REPLY_VAL")" in
+        1|carry)  repo_action[$di]="carry" ;;
+        2|stash)  repo_action[$di]="stash" ;;
+        3|skip)   repo_action[$di]="skip" ;;
+        *)        repo_action[$di]="carry" ;;
+      esac
+    done
+  elif $CARRY_FLAG; then
+    for di in "${dirty_idx[@]}"; do repo_action[$di]="carry"; done
+  elif $AUTO_STASH; then
+    for di in "${dirty_idx[@]}"; do repo_action[$di]="stash"; done
+  fi
+
+  # ------------------------------------------------------- execute branching ---
+  fetch_dotrepo "$root"
+  local created=0 existing=0 failed=0 skipped=0
+  i=0
+  for r in "${repos[@]}"; do
+    label="${repo_label[$i]}"
+    [[ -z "$label" ]] && { i=$((i + 1)); continue; }
+    printf '\n%s=== [%s] ===%s\n' "$C_CYAN" "$label" "$C_RESET"
+    if ! cd "$r"; then warn "[$label] Cannot enter directory."; failed=$((failed + 1)); i=$((i + 1)); continue; fi
+    REPO_DIR="$r"
+    JIRA_ID="$orig_jira"; BRANCH_TYPE="$orig_type"; DESC="$orig_desc"; BRANCH_NAME="$target_branch"
+    CUR_BRANCH="${repo_br[$i]}"
+    DETACHED="${repo_detached[$i]}"
+    REMOTE="${repo_rem[$i]}"
+    setup_ssh_env
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      warn "Skipping '$label' (not a valid working tree)."; failed=$((failed + 1)); i=$((i + 1)); continue; fi
+    if [[ "${repo_exists[$i]}" == "true" ]]; then
       ok "[$label] Switched to existing branch '$target_branch'."
-      existing=$((existing + 1)); continue
+      existing=$((existing + 1)); i=$((i + 1)); continue
     fi
     if $DETACHED; then handle_detached_for_branch; fi
-    guard_dirty_for_branch
-    if $CARRY_CHANGES; then
-      run git checkout -b "$target_branch"
-      ok "[$label] Created branch '$target_branch' (carried uncommitted changes safely)."
-    else
+    local action="${repo_action[$i]}"
+    if [[ "$action" == "skip" ]]; then
+      warn "[$label] Skipped."; skipped=$((skipped + 1)); i=$((i + 1)); continue
+    fi
+    if [[ "$action" == "stash" ]]; then
+      STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $target_branch"
+      run git stash push -m "$STASH_MSG"
+      if ! $DRY_RUN; then STASH_CREATED=true; fi
+      ok "[$label] Changes stashed."
       if sync_local_base_branch; then
         run git checkout -b "$target_branch"
       else
         run git checkout -b "$target_branch" --no-track "$REMOTE/$BASE_BRANCH"
       fi
-      ok "[$label] Created branch '$target_branch' off latest '$BASE_BRANCH'."
+      ok "[$label] Created branch '$target_branch' (changes stashed)."
+    else
+      # carry (default)
+      if ! try git checkout -b "$target_branch"; then
+        warn "[$label] Checkout failed - uncommitted changes conflict with the new branch."
+        if $NONINTERACTIVE; then
+          warn "[$label] Skipping (checkout conflict). Pass --stash to stash changes first."
+          failed=$((failed + 1)); i=$((i + 1)); continue
+        fi
+        printf '\n%s\n' \
+          "  [1] Stash changes and create clean branch" \
+          "  [2] Skip this repository" \
+          "  [3] Cancel all"
+        prompt "Enter choice" "1" || true
+        case "$(lower "$REPLY_VAL")" in
+          1|stash)
+            STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $target_branch"
+            run git stash push -m "$STASH_MSG"
+            if ! $DRY_RUN; then STASH_CREATED=true; fi
+            ok "[$label] Changes stashed."
+            if sync_local_base_branch; then
+              run git checkout -b "$target_branch"
+            else
+              run git checkout -b "$target_branch" --no-track "$REMOTE/$BASE_BRANCH"
+            fi
+            ;;
+          2|skip)
+            warn "[$label] Skipped."; skipped=$((skipped + 1)); i=$((i + 1)); continue ;;
+          3|cancel|q|quit)
+            die "$EX_ABORT" "Cancelled." ;;
+          *)
+            warn "[$label] Unrecognised choice; skipping."; failed=$((failed + 1)); i=$((i + 1)); continue ;;
+        esac
+      fi
+      ok "[$label] Created branch '$target_branch' (carried uncommitted changes safely)."
     fi
     created=$((created + 1))
+    i=$((i + 1))
   done
+  cd "$root" 2>/dev/null || true
   step "Multi-Component Branch Summary"
-  ok "Created '$target_branch': $created   |   Switched to existing: $existing   |   Failed: $failed"
+  ok "Created '$target_branch': $created   |   Switched to existing: $existing   |   Skipped: $skipped   |   Failed: $failed"
 }
 
 do_discard_files() {
@@ -2213,12 +2768,13 @@ interactive_menu() {
 }
 
 reset_interactive_run_state() {
-  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
+  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
   COMPONENT=""; JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
   ASSIGNEE=""; REVIEWER=""; MR_PEOPLE_PROMPTED=false
   REPO_DIR=""; MULTI_REPOS=(); CUR_BRANCH=""; DETACHED=false
   BRANCH_NAME=""; SANITIZED=""; SIM_COMMIT=false; CARRY_CHANGES=false
   HAS_STAGED=false; FORMATTED_MSG=""; PUSH_URL=""; MR_TITLE=""; MR_BODY=""; MR_CREATED_VIA_PUSH=false; MR_MODE=""
+  MR_EXISTS=false; MR_EXISTING_IID=""; MR_EXISTING_URL=""
 }
 
 # ------------------------------------------------------------------ main -----
@@ -2303,6 +2859,10 @@ main() {
           do_branch
         elif $DO_MRTEXT; then
           do_mr_text
+        elif $DO_JIRA_STATUS; then
+          do_jira_status
+        elif $DO_REPO_STATUS; then
+          do_repo_status
         else
           do_commit_push
         fi
