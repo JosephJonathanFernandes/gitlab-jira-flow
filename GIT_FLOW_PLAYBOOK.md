@@ -96,8 +96,7 @@ Below is the exact chronological sequence of what happens when you run `.\git_fl
 
 ```mermaid
 flowchart TD
-    A["Run .\git_flow.bat from Main Repo"] --> B["Optional: Enable Dry-Run Mode?"]
-    B --> C["Scan Main Repo + All Nested Component Repos"]
+    A["Run .\git_flow.bat from Main Repo"] --> C["Scan Main Repo + All Nested Component Repos"]
     C --> D["Display Workspace Overview Dashboard"]
     D --> E{"What do you select?"}
     
@@ -125,10 +124,10 @@ flowchart TD
 
 ### Phase 1: Startup & Explicit Dry-Run Mode (`--dry-run`)
 
-Running `.\git_flow.bat` or `./git_flow.sh` starts immediately in **Normal Mode** (no startup prompt).
-To preview commands without modifying anything, pass `--dry-run` (or `-n`):
+Running `.\git_flow.bat` or `./git_flow.sh` starts immediately in **Normal Mode** — there is **no startup prompt**. To preview commands without modifying anything, pass `--dry-run` (or `-n`):
 - Read-only checks (`git status`, `git fetch --all`, conflict checks) still run so the preview is 100% accurate.
 - Every command that would modify your repo (`git checkout`, `git pull`, `git add`, `git commit`, `git push`) is **not executed**—it is only printed in yellow as `[dry-run] would run: git ...`.
+- During dry-run, push/MR/commit success messages are prefixed with `(simulated)` instead of `[OK]` so you never mistake a preview for a real action.
 
 ---
 
@@ -160,8 +159,15 @@ In large 45+ repo workspaces, run `.\git_flow.bat --health` (or `./git_flow.sh -
 Repositories: 45
 
 Changed:
-  osk-arch-design-model (2 file(s))
+  osk-arch-design-model (2 file(s)) [CURRENT]
   bl-app (1 file(s))
+
+Change types:
+  Modified:
+    osk-arch-design-model (1 modified)
+    bl-app (1 modified)
+  Untracked:
+    osk-arch-design-model (1 untracked)
 
 Ahead of remote:
   none
@@ -174,7 +180,12 @@ On develop:
   swc-gen
 ```
 
-#### What you can type at `Select repository`:
+#### What the health markers mean:
+- **`[CURRENT]`** (next to a repo name): That's the repository your terminal is currently inside.
+- **`Modified` / `Untracked` / `Deleted`**: Changes are broken down by type so you know exactly what action each repo needs (e.g. untracked files need `git add` first; deleted files may need `git rm`).
+- **`^` (Cyan row in dashboard):** Working tree is clean, but it is on a task branch with **local commits that have not been pushed to GitLab yet** (`1 unpushed commit(s) ready to push`).
+- **Blank marker (Green/Gray row):** Working tree is clean with nothing unpushed.
+- **`[DETACHED@371a656 (manifest-managed)]`:** The component is in **Detached HEAD** state at commit `371a656` (normal for `.repo` manifest-managed components like `rte`, `ucl-gen`, `mcal-gen` when not actively being edited).
 - **A number (`1`–`4`):** Selects that repository.
 - **Multiple numbers or names (`2 3` or `can,dcm`):** Launches **Multi-Component Branching** — enter your Jira ID, prefix, and branch title **once**, and the script fetches, syncs `develop`, and creates the exact same branch across all selected components in one step!
 - **A component folder name (`dcm` or `components/dcm`):** Finds and selects that component directly. (If two nested repos have the same folder name, it shows a numbered pick-list to disambiguate).
@@ -239,11 +250,11 @@ When you choose **`[1] Start New Branch`** from the menu (or run `.\git_flow.bat
 
 #### Step 5.1: Jira ID, Prefix Type & Mandatory Branch Title
 1. **Jira Task ID (Auto-Detected from Branch or Changed Files):**
-   - Automatically checks for a Jira ID (like `OSKDC33837-14809`) in:
+   - Automatically checks for a Jira ID (like `OSKDC33837-14809`) in priority order:
      1. Your **current branch name** (e.g. `feature/OSKDC33837-14809-ucl-10-02`)
-     2. **Changed / untracked file names**
-     3. **Added/modified lines in your diff** (e.g. Jira ID inside a Rhapsody or C comment)
-     4. The **last Jira ID** used in this session
+     2. The **last commit message** (e.g. `OSKDC33837-14809: fix can parser`)
+     3. Your **interactive prompt** (press Enter to accept the detected default)
+   - *(File content scanning was intentionally removed — Jira IDs found in documentation or multiple files could pick the wrong ticket.)*
    - Pre-fills `[OSKDC33837-14809]` at the prompt so you just press **Enter** — or pass `--jira-from-branch` on the CLI to extract it automatically without prompting!
    - Automatically converts lowercase (`oskdc33837-14809` -> `OSKDC33837-14809`) and validates against `<PROJECT_KEY>-<NUMBER>`.
 2. **Branch Prefix / Type:**
@@ -276,16 +287,18 @@ When you choose **`[1] Start New Branch`** from the menu (or run `.\git_flow.bat
   - The script offers to save them on a safety branch first:
     `Create safety branch 'rescue/detached-<sha>' to keep them? [Y/n]`
 - **Case: You have uncommitted modified files (e.g. Rhapsody `.rpwx` / `.sbsx` edits made before branching):**
-  - Lists the modified files and asks:
+  - By default, the script **carries** your uncommitted changes onto the new branch (just like Git itself):
+    - Runs `git checkout -b <branch-name>` directly so your open Rhapsody / model files are **carried onto the new branch without being stashed, reverted, or touched on disk**.
+    - If your current base is behind `origin/develop`, it reminds you to run `[7] Update branch with latest develop` after committing.
+  - If the checkout fails because an untracked file conflicts with the new branch, it asks:
     ```text
-    How would you like to handle these uncommitted changes?
-      [1] Carry changes to new branch (recommended - keeps modified files untouched)
-      [2] Stash changes and create clean branch off latest develop
-      [3] Cancel
-    Enter choice [1]:
+    How would you like to proceed?
+      [1] Stash changes and create clean branch
+      [2] Skip this repository
+      [3] Cancel all
     ```
-  - **Option `[1]` (Default — Carry changes, or `--carry`):** Runs `git checkout -b <branch-name>` directly so your open Rhapsody / model files are **carried onto the new branch without being stashed, reverted, or touched on disk**. (If your current base is behind `origin/develop`, it reminds you to run `[7] Update branch with latest develop` after committing.)
-  - **Option `[2]` (Stash, or `--stash`):** Runs `git stash push -m "git_flow auto-stash <timestamp> before <branch>"`, syncs `develop`, creates a clean branch off latest `develop`, and prints a reminder on how to restore with `git stash pop`.
+  - **`--stash`** (auto-stash mode): If you pass `--stash`, it stashes tracked changes before creating a clean branch off latest `develop`, then prints a reminder on how to restore with `git stash pop`.
+  - **Multi-component branching:** Before touching any repo, the script scans all selected repos and presents Carry/Stash/Skip decisions **upfront** for repos with uncommitted changes — so you're not interrupted mid-loop halfway through.
 
 #### Step 5.4: Finding, Checking Out & Pulling `develop`, Then Creating Your Branch
 1. Verifies `origin/develop` exists on the remote (explicitly fetching `+refs/heads/develop:refs/remotes/origin/develop` if missing from local remote-tracking refs).
@@ -329,13 +342,14 @@ What if you forgot to create a branch first, and edited files (or even made comm
    - If someone passed `--jira PROJ-999` while on a `PROJ-123` branch, it warns and blocks to prevent linking a commit to the wrong Jira ticket.
 
 #### Step 6.3: Smart Commit Message Formatting
-- Prompts: `Commit description (PROJ-123 will be added automatically):`
-- Whether a developer types just the description OR includes the Jira ID themselves, the script normalizes it cleanly into **`PROJ-123: <description>`** without ever duplicating the Jira ID:
-  - `handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `PROJ-123 handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `PROJ-123: handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `[PROJ-123] handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `PROJ-123 - handle empty frame` -> **`PROJ-123: handle empty frame`**
+- Prompts: `Commit description (WI: PROJ-123 will be added automatically):`
+- Whether a developer types just the description OR includes the Jira ID themselves, the script normalizes it cleanly into **`WI: PROJ-123: <description>`** without ever duplicating the Jira ID:
+  - `handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `WI: PROJ-123 handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `WI: PROJ-123: handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `[PROJ-123] handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `PROJ-123 - handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+- All commits run with **`git commit --no-verify`** to skip slow pre-commit hooks (e.g. Klocwork / devNext code analysis) that can block commits on corporate laptops.
 - **Blocks empty descriptions:** If someone only types `PROJ-123` with no description, it rejects it (`Commit message cannot be just the Jira ID - please add a description of what changed`) and asks again.
 
 #### Step 6.4: Staging Files (All Files, Rhapsody Model Files Only, OR Interactive File Picker)
@@ -466,7 +480,7 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--status` | | Scan Main Repo + all nested components and show branches, changed files (`*`), and unpushed commits (`^`) |
 | `--sync` | | Run `git fetch --all --prune`, checkout `develop`, and `git pull --ff-only` across all workspace repos (or single repo if `-c` is given) |
 | `--branch` | | Fetch, sync `develop`, and create a new Jira branch (implied if `-j` / `-d` / `-t` are passed without `--commit`/`--push`) |
-| `--commit "<msg>"` | `-m "<msg>"` | Commit staged (or `--all`) changes with automatic `<JIRA-ID>: <msg>` prefix |
+| `--commit "<msg>"` | `-m "<msg>"` | Commit staged (or `--all`) changes with automatic `WI: <JIRA-ID>: <msg>` prefix (`--no-verify` applied automatically) |
 | `--push` | `-p` | Push current branch with `git push --set-upstream` and generate/copy MR title & description |
 | `--mr` | | Push and auto-create the Merge Request on GitLab (via GitLab push options or `glab`/`gh`) |
 | `--draft` | | When used with `--mr`, creates the Merge Request as a **Draft** MR |
@@ -476,7 +490,9 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--discard` | | Safely discard unwanted modified/untracked files (automatically saves a `git stash` backup first) |
 | `--component <name>` | `-c <name>` | Target component repo name (e.g. `dcm`), relative path (`components/dcm`), or comma-separated list for multi-component branching (`can,dcm`) |
 | `--jira <ID>` | `-j <ID>` | Jira Task ID (e.g. `OSKDC33837-14809`) |
-| `--jira-from-branch` | | Automatically extract the Jira ID from the current branch name or changed files/diff |
+| `--jira-from-branch` | | Automatically extract the Jira ID from the current branch name (or last commit) |
+| `--jira-status <ID>` | | Show branches, unique commits, modified files & MR status for a Jira ID across all matching branches |
+| `--repo-status <name>` | | Detailed status for a single repository (branch, changes by type, remote, develop sync ahead/behind) — faster than `--status` |
 | `--type <type>` | `-t <type>` | Branch prefix type: `none` (default: `PROJ-123-title`), `feature`, `bugfix`, or `hotfix` |
 | `--desc "<title>"` | `-d "<title>"` | Required branch title / short description |
 | `--base <branch>` | `-b <branch>` | Target base branch (default: `develop`) |
