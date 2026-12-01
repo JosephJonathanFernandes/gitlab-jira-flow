@@ -388,7 +388,7 @@ Right after committing (or when you pick **`[3] Push existing commits`**):
 3. **In-Memory Merge Conflict Prediction Against `origin/develop`:**
    - Checks if `origin/develop` has received new commits from other teammates since you branched.
    - If `origin/develop` is ahead, it runs `git merge-tree --write-tree HEAD origin/develop` in memory (without touching your working files):
-     - **If conflicts exist:** Warns `WARNING: The MR will have MERGE CONFLICTS with develop!` and asks `Push anyway even though it has merge conflicts with 'develop'? [y/N]`.
+     - **If conflicts exist:** Warns `WARNING: The MR will have MERGE CONFLICTS with develop!` and asks `Push anyway even though it has merge conflicts with 'develop'? [y/N]`. If VS Code is installed, offers to open the conflicting files directly for resolution.
      - **If no conflicts:** Confirms `No conflicts detected with origin/develop` and offers to **automatically update your branch before pushing** (using `git rebase origin/develop` if never pushed yet, or a safe `git merge --no-edit origin/develop` if already pushed — never requiring a force-push!).
 4. **Choose How to Raise the MR (GitLab GUI in Microsoft Edge vs. Auto-Create from CLI):**
    - Right before pushing, the script asks:
@@ -493,6 +493,8 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--jira-from-branch` | | Automatically extract the Jira ID from the current branch name (or last commit) |
 | `--jira-status <ID>` | | Show branches, unique commits, modified files & MR status for a Jira ID across all matching branches |
 | `--repo-status <name>` | | Detailed status for a single repository (branch, changes by type, remote, develop sync ahead/behind) — faster than `--status` |
+| `--install-hook` | | Install a pre-commit git hook that validates `WI:` commit format and scans for secrets |
+| `--cleanup-stale-branches` | | List and delete branches whose MR/PR is already merged |
 | `--type <type>` | `-t <type>` | Branch prefix type: `none` (default: `PROJ-123-title`), `feature`, `bugfix`, or `hotfix` |
 | `--desc "<title>"` | `-d "<title>"` | Required branch title / short description |
 | `--base <branch>` | `-b <branch>` | Target base branch (default: `develop`) |
@@ -509,6 +511,34 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--force` | | Bypass branch-name convention, Jira-ID mismatch, or secret-file warnings (**never** bypasses protected-branch blocking) |
 | `--no-color` | | Disable terminal colors |
 | `--help` / `--version` | `-h` | Print help or version (`2.2.0`) |
+
+---
+
+### 6.5. Config File (`.git_flowrc`)
+
+For team-shared defaults, create a `.git_flowrc` file in your **Main Repo root** (or in your home directory `~/.git_flowrc` for personal defaults). The repo-level file takes precedence over the home-level file.
+
+**Format:** `KEY=VALUE` (shell-compatible), comments start with `#`.
+
+```text
+# .git_flowrc example
+GIT_FLOW_BASE=develop
+GIT_FLOW_REMOTE=origin
+GIT_FLOW_ASSIGNEE=jfernan1
+GIT_FLOW_REVIEWER=rkumar2,asmith3
+GIT_FLOW_JIRA_URL=https://jira.company.com
+GIT_FLOW_JIRA_PATTERN=[A-Z][A-Z0-9_]*-[0-9]+
+GIT_FLOW_PROTECTED=release/*
+GIT_FLOW_MAX_DEPTH=10
+GIT_FLOW_EXCLUDES=.repo node_modules build
+```
+
+**Config precedence (lowest to highest):**
+1. Hardcoded defaults in the script
+2. `.git_flowrc` values (repo-level overrides home-level)
+3. Environment variables (always win)
+
+This lets your team commit shared defaults to version control while individual developers can still override via environment variables.
 
 ---
 

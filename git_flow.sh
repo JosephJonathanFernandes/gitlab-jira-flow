@@ -35,18 +35,67 @@ readonly VERSION="3.0.0"
 readonly EX_USAGE=2 EX_NOTFOUND=3 EX_STATE=4 EX_NETWORK=5 EX_PROTECTED=6 EX_GIT=7 EX_MR=8 EX_ABORT=130
 
 # ------------------------------------------------------------ configuration ---
-BASE_BRANCH="${GIT_FLOW_BASE:-develop}"
-DEFAULT_REMOTE="${GIT_FLOW_REMOTE:-origin}"
+# Config precedence: hardcoded default < .git_flowrc < environment variable
+BASE_BRANCH="${GIT_FLOW_BASE:-}"
+DEFAULT_REMOTE="${GIT_FLOW_REMOTE:-}"
 REMOTE="$DEFAULT_REMOTE"
 REMOTE_EXPLICIT=false
-if [[ -n "${GIT_FLOW_REMOTE:-}" ]]; then REMOTE_EXPLICIT=true; fi
-JIRA_PATTERN="${GIT_FLOW_JIRA_PATTERN:-[A-Z][A-Z0-9_]*-[0-9]+}"
+[[ -n "${GIT_FLOW_REMOTE:-}" ]] && REMOTE_EXPLICIT=true
+JIRA_PATTERN="${GIT_FLOW_JIRA_PATTERN:-}"
 JIRA_URL="${GIT_FLOW_JIRA_URL:-}"
 EXTRA_PROTECTED="${GIT_FLOW_PROTECTED:-}"
-MAX_DEPTH="${GIT_FLOW_MAX_DEPTH:-10}"
-EXCLUDE_DIRS=".repo node_modules build out dist target .venv venv __pycache__ .cache .gradle .idea .vscode .tox .mypy_cache .next ${GIT_FLOW_EXCLUDES:-}"
+MAX_DEPTH="${GIT_FLOW_MAX_DEPTH:-}"
+EXCLUDE_DIRS=".repo node_modules build out dist target .venv venv __pycache__ .cache .gradle .idea .vscode .tox .mypy_cache .next"
 JIRA_REGEX="^${JIRA_PATTERN}\$"
 BRANCH_REGEX="^((feature|bugfix|hotfix)/)?${JIRA_PATTERN}-.+\$"
+
+# Load .git_flowrc (repo-level first, then user-level) for team-shared defaults.
+# Env vars take precedence over config file values.
+load_config() {
+  local config_file="" key value
+  for cf in "$WORKSPACE_ROOT/.git_flowrc" "$HOME/.git_flowrc"; do
+    if [[ -f "$cf" ]]; then config_file="$cf"; break; fi
+  done
+  [[ -z "$config_file" ]] && return 0
+
+  info "Loading config from: $config_file"
+  while IFS='=' read -r key value; do
+    # Skip comments and empty lines
+    [[ "$key" =~ ^[[:space:]]*# ]] && continue
+    [[ -z "${key// /}" ]] && continue
+    # Trim whitespace
+    key=$(trim "$key")
+    value=$(trim "$value")
+    # Remove surrounding quotes
+    value="${value%\"}"; value="${value#\"}"
+    value="${value%\'}"; value="${value#\'}"
+    # Only apply if the corresponding env var is NOT already set (env wins)
+    case "$key" in
+      GIT_FLOW_BASE)     [[ -z "${GIT_FLOW_BASE:-}"     ]] && BASE_BRANCH="$value" ;;
+      GIT_FLOW_REMOTE)   [[ -z "${GIT_FLOW_REMOTE:-}"   ]] && DEFAULT_REMOTE="$value" && REMOTE="$value" ;;
+      GIT_FLOW_ASSIGNEE) [[ -z "${GIT_FLOW_ASSIGNEE:-}" ]] && ASSIGNEE="$value" ;;
+      GIT_FLOW_REVIEWER) [[ -z "${GIT_FLOW_REVIEWER:-}" ]] && REVIEWER="$value" ;;
+      GIT_FLOW_JIRA_URL) [[ -z "${GIT_FLOW_JIRA_URL:-}" ]] && JIRA_URL="$value" ;;
+      GIT_FLOW_JIRA_PATTERN) [[ -z "${GIT_FLOW_JIRA_PATTERN:-}" ]] && JIRA_PATTERN="$value" ;;
+      GIT_FLOW_PROTECTED) [[ -z "${GIT_FLOW_PROTECTED:-}" ]] && EXTRA_PROTECTED="$value" ;;
+      GIT_FLOW_MAX_DEPTH) [[ -z "${GIT_FLOW_MAX_DEPTH:-}" ]] && MAX_DEPTH="$value" ;;
+      GIT_FLOW_EXCLUDES)  [[ -z "${GIT_FLOW_EXCLUDES:-}" ]] && EXCLUDE_DIRS="$EXCLUDE_DIRS $value" ;;
+    esac
+    # Rebuild regexes after potential pattern changes
+    JIRA_REGEX="^${JIRA_PATTERN}\$"
+    BRANCH_REGEX="^((feature|bugfix|hotfix)/)?${JIRA_PATTERN}-.+\$"
+  done < "$config_file"
+
+  # Apply hardcoded defaults for anything still unset
+  BASE_BRANCH="${BASE_BRANCH:-develop}"
+  DEFAULT_REMOTE="${DEFAULT_REMOTE:-origin}"
+  REMOTE="$DEFAULT_REMOTE"
+  JIRA_PATTERN="${JIRA_PATTERN:-[A-Z][A-Z0-9_]*-[0-9]+}"
+  JIRA_REGEX="^${JIRA_PATTERN}\$"
+  BRANCH_REGEX="^((feature|bugfix|hotfix)/)?${JIRA_PATTERN}-.+\$"
+  MAX_DEPTH="${MAX_DEPTH:-10}"
+  EXCLUDE_DIRS=".repo node_modules build out dist target .venv venv __pycache__ .cache .gradle .idea .vscode .tox .mypy_cache .next ${GIT_FLOW_EXCLUDES:-}"
+}
 
 # ------------------------------------------------------------------- state ----
 ORIG_DIR="$PWD"
@@ -54,7 +103,7 @@ WORKSPACE_ROOT="$PWD"
 SELF="$0"
 DRY_RUN=false; YES=false; NONINTERACTIVE=false; USE_COLOR=true
 NO_FETCH=false; FORCE=false; STAGE_ALL=false; MODEL_ONLY=false; AUTO_STASH=false; CARRY_CHANGES=false; CARRY_FLAG=false; JIRA_FROM_BRANCH=false; DRAFT=false; DO_JIRA_STATUS=false
-DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false
+DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false
 DO_SYNC=false; DO_STATUS=false; DO_HEALTH=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
 COMPONENT=""; JIRA_ID=""; LAST_JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
 ASSIGNEE="${GIT_FLOW_ASSIGNEE:-}"; REVIEWER="${GIT_FLOW_REVIEWER:-}"
@@ -224,6 +273,8 @@ INPUTS
       --jira-from-branch        Auto-extract Jira ID from current branch name (or changed files)
       --jira-status <ID>        Show branches, commits, modified files & MR status for a Jira ID
       --repo-status <name>      Show detailed status for a single repository (faster than --status)
+      --install-hook            Install a pre-commit git hook that validates WI: commit format and scans for secrets
+      --cleanup-stale-branches  List and delete branches whose MR/PR is already merged
   -t, --type <type>             none | feature | bugfix | hotfix (default: none -> PROJ-123-title)
   -d, --desc "<text>"           Branch title / short description (required)
   -b, --base <branch>           Base/target branch               (default: $BASE_BRANCH)
@@ -253,6 +304,8 @@ EXAMPLES
   ./git_flow.sh -c dcm --commit "handle empty frame" --all --push --mr
   ./git_flow.sh --jira-status OSKDC33837-14809
   ./git_flow.sh --repo-status ecuappm-callouts
+  ./git_flow.sh --install-hook
+  ./git_flow.sh --cleanup-stale-branches --dry-run
 EOF
 }
 
@@ -303,6 +356,8 @@ parse_args() {
       --jira-from-branch) JIRA_FROM_BRANCH=true ;;
       --jira-status)      need_value "$@"; JIRA_ID="$2"; DO_JIRA_STATUS=true; shift ;;
       --repo-status)      need_value "$@"; COMPONENT="$2"; DO_REPO_STATUS=true; shift ;;
+      --install-hook)     DO_INSTALL_HOOK=true ;;
+      --cleanup-stale-branches) DO_CLEANUP_STALE=true ;;
       --stash)         AUTO_STASH=true ;;
       --no-fetch)      NO_FETCH=true ;;
       --force)         FORCE=true ;;
@@ -326,7 +381,7 @@ parse_args() {
 MENU_MODE=false
 determine_mode() {
   if $DO_MR && ! $DO_WIZARD; then DO_PUSH=true; fi
-  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD && ! $DO_JIRA_STATUS && ! $DO_REPO_STATUS; then
+  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD && ! $DO_JIRA_STATUS && ! $DO_REPO_STATUS && ! $DO_INSTALL_HOOK && ! $DO_CLEANUP_STALE; then
     if [[ -n "$JIRA_ID$DESC$BRANCH_TYPE" ]] || $JIRA_FROM_BRANCH; then
       DO_BRANCH=true
     elif $NONINTERACTIVE; then
@@ -1801,6 +1856,21 @@ push_branch() {
     if [[ "$mt_rc" -eq 1 ]]; then
       warn "WARNING: The MR will have MERGE CONFLICTS with $BASE_BRANCH!"
       hint "Recommended: resolve conflicts locally before pushing:  git rebase $REMOTE/$BASE_BRANCH"
+      # VS Code integration for conflicts
+      local conflict_files=()
+      while IFS= read -r cf; do
+        [[ -n "$cf" ]] && conflict_files+=("$cf")
+      done < <(git diff --name-only --diff-filter=U 2>/dev/null || true)
+      if [[ ${#conflict_files[@]} -gt 0 ]] && command -v code >/dev/null 2>&1; then
+        hint "Conflicting files:"
+        for cf in "${conflict_files[@]}"; do hint "    $cf"; done
+        if ! $NONINTERACTIVE && ! $FORCE; then
+          if confirm "Open conflicting files in VS Code?" y n; then
+            code "${conflict_files[@]}" >/dev/null 2>&1 &
+            hint "VS Code opened with conflicting files. Resolve them, then re-run: $SELF --push"
+          fi
+        fi
+      fi
       if ! $NONINTERACTIVE && ! $FORCE; then
         if ! confirm "Push anyway even though it has merge conflicts with '$BASE_BRANCH'?" n n; then
           die "$EX_STATE" "Stopped so you can resolve conflicts with '$REMOTE/$BASE_BRANCH' first." \
@@ -2337,6 +2407,236 @@ do_repo_status() {
   cd "$ORIG_DIR" 2>/dev/null || true
 }
 
+install_pre_commit_hook() {
+  local hook_dir="$REPO_DIR/.git/hooks"
+  local hook_file="$hook_dir/pre-commit"
+  local gd
+  gd=$(git rev-parse --absolute-git-dir 2>/dev/null || true)
+  hook_dir="$gd/hooks"
+  hook_file="$hook_dir/pre-commit"
+
+  if [[ -z "$gd" ]]; then
+    die "$EX_STATE" "Not inside a git repository." "Run from within a git working tree."
+  fi
+
+  mkdir -p "$hook_dir"
+
+  # Backup existing hook if present
+  if [[ -f "$hook_file" ]] && ! grep -q "git_flow" "$hook_file" 2>/dev/null; then
+    cp "$hook_file" "${hook_file}.bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    warn "Existing pre-commit hook backed up to ${hook_file}.bak.*"
+  fi
+
+  cat > "$hook_file" <<'HOOK_EOF'
+#!/usr/bin/env bash
+# git_flow pre-commit hook
+# Validates WI: <JIRA-ID>: <description> commit format and scans for secrets.
+set -euo pipefail
+
+GIT_FLOW_SELF="$(cd "$(dirname "$0")/../../.." && pwd)/git_flow.sh"
+if [[ ! -f "$GIT_FLOW_SELF" ]]; then
+  # Fallback: look for git_flow.sh in common locations
+  for loc in "$(git rev-parse --show-toplevel)/git_flow.sh" "./git_flow.sh" "../git_flow.sh"; do
+    if [[ -f "$loc" ]]; then GIT_FLOW_SELF="$loc"; break; fi
+  done
+fi
+
+COMMIT_MSG_FILE="${1:-}"
+COMMIT_MSG=""
+if [[ -n "$COMMIT_MSG_FILE" && -f "$COMMIT_MSG_FILE" ]]; then
+  COMMIT_MSG=$(cat "$COMMIT_MSG_FILE")
+fi
+
+# 1. Validate commit message format: WI: <JIRA-ID>: <description>
+JIRA_PATTERN="${GIT_FLOW_JIRA_PATTERN:-[A-Z][A-Z0-9_]*-[0-9]+}"
+if [[ -n "$COMMIT_MSG" ]]; then
+  # Strip comments (lines starting with #)
+  CLEAN_MSG=$(printf '%s' "$COMMIT_MSG" | grep -v '^\s*#' | sed '/^$/d' | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ $//')
+  if [[ -n "$CLEAN_MSG" ]]; then
+    if ! printf '%s' "$CLEAN_MSG" | grep -qE "^WI: ${JIRA_PATTERN}: .+"; then
+      printf '\n%s\n' "[!!] git_flow pre-commit hook: Commit message must match format:" >&2
+      printf '    WI: <JIRA-ID>: <description>\n' >&2
+      printf '    Got: %s\n' "$CLEAN_MSG" >&2
+      printf '    Use: git_flow.sh --commit "your description"  (adds WI: <JIRA-ID>: prefix automatically)\n' >&2
+      printf '    Or bypass with: git commit --no-verify\n\n' >&2
+      exit 1
+    fi
+  fi
+fi
+
+# 2. Secret scan on staged files
+SECRET_PATTERN='(\.env(\..+)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|p12|pfx|jks|keystore|key))$'
+SECRET_EXCLUDE='\.(example|sample|template|dist)$'
+STAGED_FILES=$(git diff --cached --name-only -z 2>/dev/null || true)
+if [[ -n "$STAGED_FILES" ]]; then
+  while IFS= read -r -d '' f; do
+    [[ -z "$f" ]] && continue
+    f_lower=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')
+    if printf '%s' "$f_lower" | grep -qE "$SECRET_PATTERN" && ! printf '%s' "$f_lower" | grep -qE "$SECRET_EXCLUDE"; then
+      printf '\n%s\n' "[!!] git_flow pre-commit hook: Possible secret file staged:" >&2
+      printf "    $f\n" >&2
+      printf '    Add to .gitignore or use --force / --no-verify to bypass.\n\n' >&2
+      exit 1
+    fi
+  done <<< "$STAGED_FILES"
+fi
+
+exit 0
+HOOK_EOF
+
+  chmod +x "$hook_file"
+  ok "Pre-commit hook installed at: $hook_file"
+  hint "The hook will validate WI: commit format and scan for secrets on every git commit."
+  hint "Bypass with: git commit --no-verify  (not recommended)"
+}
+
+do_cleanup_stale_branches() {
+  step "Stale Branch Cleanup"
+
+  local tool="" url
+  url=$(git remote get-url "$REMOTE" 2>/dev/null || true)
+  case "$url" in
+    *gitlab*)  if command -v glab >/dev/null 2>&1; then tool=glab; fi ;;
+    *github*)  if command -v gh >/dev/null 2>&1; then tool=gh; fi ;;
+    *)         if command -v glab >/dev/null 2>&1; then tool=glab; elif command -v gh >/dev/null 2>&1; then tool=gh; fi ;;
+  esac
+
+  if [[ -z "$tool" ]]; then
+    warn "No glab or gh CLI tool found - cannot check MR/PR merge status remotely."
+    hint "Falling back to local merged-branch detection only."
+  fi
+
+  local -a local_branches=() merged_branches=() stale_branches=() b
+  local current_branch
+  current_branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+
+  # Get all local branches (excluding current and protected)
+  while IFS= read -r b; do
+    [[ -z "$b" ]] && continue
+    [[ "$b" == "$current_branch" ]] && continue
+    [[ "$b" == "develop" || "$b" == "main" || "$b" == "master" ]] && continue
+    [[ "$b" == release/* ]] && continue
+    local_branches+=("$b")
+  done < <(git branch --format='%(refname:short)' 2>/dev/null || true)
+
+  if [[ ${#local_branches[@]} -eq 0 ]]; then
+    ok "No local feature branches found."
+    return 0
+  fi
+
+  printf '\n%sChecking %d local branch(es) for merged MR/PR status...%s\n' "$C_CYAN" "${#local_branches[@]}" "$C_RESET"
+
+  for b in "${local_branches[@]}"; do
+    local is_merged=false
+    local mr_ii=""
+
+    if [[ -n "$tool" ]]; then
+      if [[ "$tool" == glab ]]; then
+        # Check if there's a merged MR for this source branch
+        local mr_out
+        mr_out=$(glab mr list --source-branch "$b" --state merged --json iid 2>/dev/null || true)
+        if [[ -n "$mr_out" ]] && printf '%s' "$mr_out" | grep -q '"iid"'; then
+          is_merged=true
+          mr_ii=$(printf '%s' "$mr_out" | grep -o '"iid":[0-9]*' | head -n 1 | grep -o '[0-9]*')
+        fi
+      elif [[ "$tool" == gh ]]; then
+        local pr_out
+        pr_out=$(gh pr list --head "$b" --state merged --json number 2>/dev/null || true)
+        if [[ -n "$pr_out" ]] && printf '%s' "$pr_out" | grep -q '"number"'; then
+          is_merged=true
+          mr_ii=$(printf '%s' "$pr_out" | grep -o '"number":[0-9]*' | head -n 1 | grep -o '[0-9]*')
+        fi
+      fi
+    fi
+
+    # Also check if branch is already merged into develop locally
+    if ! $is_merged; then
+      if git merge-base --is-ancestor "$b" "$REMOTE/$BASE_BRANCH" 2>/dev/null; then
+        is_merged=true
+      fi
+    fi
+
+    if $is_merged; then
+      merged_branches+=("$b")
+      if [[ -n "$mr_ii" ]]; then
+        printf '  [%s] %s  (MR !%s merged)%s\n' "$C_GREEN" "$b" "$mr_ii" "$C_RESET"
+      else
+        printf '  [%s] %s  (merged into %s locally)%s\n' "$C_GREEN" "$b" "$BASE_BRANCH" "$C_RESET"
+      fi
+    else
+      stale_branches+=("$b")
+      printf '  [%s] %s  (active - not merged)%s\n' "$C_YELLOW" "$b" "$C_RESET"
+    fi
+  done
+
+  if [[ ${#merged_branches[@]} -eq 0 ]]; then
+    ok "No merged branches to clean up."
+    return 0
+  fi
+
+  printf '\n%s%s merged branch(es) found.%s\n' "$C_YELLOW" "${#merged_branches[@]}" "$C_RESET"
+
+  if $NONINTERACTIVE; then
+    warn "Non-interactive mode: will not delete branches automatically."
+    hint "Run interactively to review and delete merged branches."
+    return 0
+  fi
+
+  printf '\n%s\n' \
+    "Options:" \
+    "  [d] Delete merged local branches (and remote if pushed)" \
+    "  [k] Keep all (cancel)"
+  prompt "Choose action" "k" || true
+  local ans="${REPLY_VAL:-k}"
+
+  if [[ "$ans" != [dD] ]]; then
+    ok "Cleanup cancelled - no branches deleted."
+    return 0
+  fi
+
+  local deleted=0 failed=0
+  for b in "${merged_branches[@]}"; do
+    # Check if branch is pushed to remote
+    local pushed=false
+    if git show-ref --verify --quiet "refs/remotes/$REMOTE/$b" 2>/dev/null; then
+      pushed=true
+    fi
+
+    if $pushed; then
+      if $DRY_RUN; then
+        info "Would delete remote branch $REMOTE/$b and local branch $b"
+      else
+        info "Deleting remote branch $REMOTE/$b..."
+        if git push "$REMOTE" --delete "$b" >/dev/null 2>&1; then
+          ok "Deleted remote: $b"
+        else
+          warn "Failed to delete remote: $b"
+          failed=$((failed + 1))
+          continue
+        fi
+      fi
+    fi
+
+    if $DRY_RUN; then
+      info "Would delete local branch $b"
+    else
+      if git branch -D "$b" >/dev/null 2>&1; then
+        ok "Deleted local: $b"
+        deleted=$((deleted + 1))
+      else
+        warn "Failed to delete local: $b"
+        failed=$((failed + 1))
+      fi
+    fi
+  done
+
+  if $DRY_RUN; then
+    ok "Dry run complete - no branches were actually deleted."
+  else
+    ok "Cleanup complete: $deleted deleted, $failed failed."
+  fi
+}
+
 do_undo_commit() {
   step "Undo Last Unpushed Commit"
   if $DETACHED || is_protected "$CUR_BRANCH"; then
@@ -2392,6 +2692,21 @@ do_update_from_base() {
     hint "Resolve conflicts manually so you can review each line:"
     hint "  git rebase $REMOTE/$BASE_BRANCH"
     hint "  (fix files -> git add <files> -> git rebase --continue, or git rebase --abort)"
+    # VS Code integration for conflicts
+    local conflict_files=()
+    while IFS= read -r cf; do
+      [[ -n "$cf" ]] && conflict_files+=("$cf")
+    done < <(git diff --name-only --diff-filter=U 2>/dev/null || true)
+    if [[ ${#conflict_files[@]} -gt 0 ]] && command -v code >/dev/null 2>&1; then
+      hint "Conflicting files:"
+      for cf in "${conflict_files[@]}"; do hint "    $cf"; done
+      if ! $NONINTERACTIVE; then
+        if confirm "Open conflicting files in VS Code?" y n; then
+          code "${conflict_files[@]}" >/dev/null 2>&1 &
+          hint "VS Code opened with conflicting files. Resolve them, then re-run: $SELF --update"
+        fi
+      fi
+    fi
     return 0
   elif [[ "$mt_rc" -eq 2 ]]; then
     warn "Merge-conflict prediction unavailable (git merge-tree --write-tree not supported on this Git version). Proceeding without conflict check."
@@ -2768,7 +3083,7 @@ interactive_menu() {
 }
 
 reset_interactive_run_state() {
-  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
+  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
   COMPONENT=""; JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
   ASSIGNEE=""; REVIEWER=""; MR_PEOPLE_PROMPTED=false
   REPO_DIR=""; MULTI_REPOS=(); CUR_BRANCH=""; DETACHED=false
@@ -2781,6 +3096,7 @@ reset_interactive_run_state() {
 main() {
   local start_dir="$PWD"
   WORKSPACE_ROOT="$start_dir"
+  load_config
   parse_args "$@"
   setup_colors
   if ! command -v git >/dev/null 2>&1; then
@@ -2801,6 +3117,16 @@ main() {
     done < <(find_repos "$start_dir")
     if [[ ${#all[@]} -eq 0 ]]; then die "$EX_NOTFOUND" "No git repositories found under $start_dir."; fi
     show_workspace_health "$start_dir" "${all[@]}"
+    return 0
+  fi
+
+  if $DO_INSTALL_HOOK; then
+    install_pre_commit_hook
+    return 0
+  fi
+
+  if $DO_CLEANUP_STALE; then
+    do_cleanup_stale_branches
     return 0
   fi
 
@@ -2863,6 +3189,8 @@ main() {
           do_jira_status
         elif $DO_REPO_STATUS; then
           do_repo_status
+        elif $DO_CLEANUP_STALE; then
+          do_cleanup_stale_branches
         else
           do_commit_push
         fi
