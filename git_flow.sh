@@ -103,7 +103,7 @@ WORKSPACE_ROOT="$PWD"
 SELF="$0"
 DRY_RUN=false; YES=false; NONINTERACTIVE=false; USE_COLOR=true
 NO_FETCH=false; FORCE=false; STAGE_ALL=false; MODEL_ONLY=false; AUTO_STASH=false; CARRY_CHANGES=false; CARRY_FLAG=false; JIRA_FROM_BRANCH=false; DRAFT=false; DO_JIRA_STATUS=false
-DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false
+DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false
 DO_SYNC=false; DO_STATUS=false; DO_HEALTH=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
 COMPONENT=""; JIRA_ID=""; LAST_JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
 ASSIGNEE="${GIT_FLOW_ASSIGNEE:-}"; REVIEWER="${GIT_FLOW_REVIEWER:-}"
@@ -116,6 +116,7 @@ MR_CREATED_VIA_PUSH=false; MR_MODE=""
 MR_EXISTS=false; MR_EXISTING_IID=""; MR_EXISTING_URL=""
 LOGFILE=""; REPLY_VAL=""; PICKED=""
 MATCHES=(); PRUNE_ARGS=()
+CONVENTIONAL_PREFIX=""
 
 # ---------------------------------------------------------------- output ------
 C_RESET=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_CYAN=""; C_BOLD=""; C_DIM=""
@@ -275,6 +276,8 @@ INPUTS
       --repo-status <name>      Show detailed status for a single repository (faster than --status)
       --install-hook            Install a pre-commit git hook that validates WI: commit format and scans for secrets
       --cleanup-stale-branches  List and delete branches whose MR/PR is already merged
+      --squash                  Squash all local commits into one before pushing
+      --conventional-type <t>   Conventional commit prefix: feat|fix|docs|refactor|test|chore (prepended to WI: prefix)
   -t, --type <type>             none | feature | bugfix | hotfix (default: none -> PROJ-123-title)
   -d, --desc "<text>"           Branch title / short description (required)
   -b, --base <branch>           Base/target branch               (default: $BASE_BRANCH)
@@ -306,6 +309,8 @@ EXAMPLES
   ./git_flow.sh --repo-status ecuappm-callouts
   ./git_flow.sh --install-hook
   ./git_flow.sh --cleanup-stale-branches --dry-run
+  ./git_flow.sh -c dcm --commit "handle empty frame" --all --push --mr --squash
+  ./git_flow.sh -c dcm --commit "handle empty frame" --all --push --mr --conventional-type fix
 EOF
 }
 
@@ -358,6 +363,8 @@ parse_args() {
       --repo-status)      need_value "$@"; COMPONENT="$2"; DO_REPO_STATUS=true; shift ;;
       --install-hook)     DO_INSTALL_HOOK=true ;;
       --cleanup-stale-branches) DO_CLEANUP_STALE=true ;;
+      --squash)            DO_SQUASH=true ;;
+      --conventional-type) need_value "$@"; CONVENTIONAL_PREFIX="$2"; shift ;;
       --stash)         AUTO_STASH=true ;;
       --no-fetch)      NO_FETCH=true ;;
       --force)         FORCE=true ;;
@@ -1373,9 +1380,33 @@ resolve_commit_jira() {
 }
 
 format_commit_message() {
-  local m="$COMMIT_MSG" re key tries=0 wi_prefix=""
-  # Commit message format: "WI: <JIRA-ID>: <description>"
+  local m="$COMMIT_MSG" re key tries=0 wi_prefix="" ctype=""
+  # Commit message format: "<type>: WI: <JIRA-ID>: <description>"
+  # Where <type> is an optional conventional commit prefix (feat, fix, docs, etc.)
   re="^(WI:[[:space:]]*)?\\[?(${JIRA_PATTERN})\\]?([[:space:]]*[:-][[:space:]]*|[[:space:]]+|$)(.*)\$"
+  # Valid conventional commit types
+  local valid_types="feat fix docs refactor test chore style perf ci build revert"
+
+  # Resolve conventional commit type
+  if [[ -n "$CONVENTIONAL_PREFIX" ]]; then
+    ctype=$(lower "$CONVENTIONAL_PREFIX")
+    if [[ ! " $valid_types " =~ " $ctype " ]]; then
+      warn "Unknown conventional type '$CONVENTIONAL_PREFIX'. Valid: $valid_types"
+      ctype=""
+    fi
+  elif ! $NONINTERACTIVE; then
+    printf '%s\n' "Select conventional commit type (optional, press Enter to skip):"
+    printf '  [1] feat      [2] fix       [3] docs      [4] refactor\n'
+    printf '  [5] test      [6] chore     [7] style     [8] perf\n'
+    printf '  [9] ci        [10] build    [11] revert   [0] skip\n'
+    prompt "Enter number" "0" || true
+    case "$REPLY_VAL" in
+      1) ctype="feat" ;; 2) ctype="fix" ;; 3) ctype="docs" ;; 4) ctype="refactor" ;;
+      5) ctype="test" ;; 6) ctype="chore" ;; 7) ctype="style" ;; 8) ctype="perf" ;;
+      9) ctype="ci" ;; 10) ctype="build" ;; 11) ctype="revert" ;; 0|*) ctype="" ;;
+    esac
+  fi
+
   while true; do
     if [[ -z "$m" ]]; then
       if ! prompt "Commit description (WI: $JIRA_ID will be added automatically)" ""; then
@@ -1402,7 +1433,11 @@ format_commit_message() {
     m=""; tries=$((tries + 1))
     if [[ $tries -ge 3 ]]; then die "$EX_USAGE" "Too many empty commit descriptions."; fi
   done
-  FORMATTED_MSG="WI: ${JIRA_ID}: ${m}"
+  if [[ -n "$ctype" ]]; then
+    FORMATTED_MSG="${ctype}: WI: ${JIRA_ID}: ${m}"
+  else
+    FORMATTED_MSG="WI: ${JIRA_ID}: ${m}"
+  fi
   if [[ ${#FORMATTED_MSG} -gt 72 ]]; then warn "Commit subject is ${#FORMATTED_MSG} chars (>72); consider shortening."; fi
 }
 
@@ -1614,6 +1649,21 @@ EOF
 read_mr_people() {
   if $MR_PEOPLE_PROMPTED || $NONINTERACTIVE || [[ "$MR_MODE" == "none" ]]; then return 0; fi
   MR_PEOPLE_PROMPTED=true
+
+  # Component-based reviewer auto-suggestion from config/env:
+  # GIT_FLOW_REVIEWER_<component_name> e.g. GIT_FLOW_REVIEWER_dcm=rkumar2
+  if [[ -z "$REVIEWER" && -n "$REPO_DIR" ]]; then
+    local comp_name comp_reviewer_var comp_reviewer
+    comp_name=$(basename "$REPO_DIR")
+    comp_reviewer_var="GIT_FLOW_REVIEWER_$(upper "$comp_name")"
+    comp_reviewer="${!comp_reviewer_var:-}"
+    if [[ -n "$comp_reviewer" ]]; then
+      info "Auto-suggested reviewer for '$comp_name': $comp_reviewer (from \$$comp_reviewer_var)"
+      REVIEWER="$comp_reviewer"
+      LAST_REVIEWER="$comp_reviewer"
+    fi
+  fi
+
   if [[ -z "$ASSIGNEE" ]]; then
     if prompt "GitLab Assignee CDS ID (optional, e.g. jfernan1 - Enter to skip)" "$LAST_ASSIGNEE"; then
       if [[ -n "$REPLY_VAL" ]]; then ASSIGNEE="$REPLY_VAL"; LAST_ASSIGNEE="$REPLY_VAL"; fi
@@ -1739,13 +1789,15 @@ check_unpushed_commit_jira() {
   local subj re
   subj=$(git log -1 --format=%s 2>/dev/null || true)
   if [[ -z "$subj" ]]; then return 0; fi
-  # Commit format: "WI: <JIRA-ID>: <description>" or "<JIRA-ID>: <description>"
-  re="^(WI:[[:space:]]*)?\\[?${JIRA_PATTERN}\\]?"
+  # Commit format: "<type>: WI: <JIRA-ID>: <description>" or "WI: <JIRA-ID>: <description>"
+  re="^([A-Za-z]+:[[:space:]]*)?(WI:[[:space:]]*)?\\[?${JIRA_PATTERN}\\]?"
   if [[ "$(upper "$subj")" =~ $re ]]; then return 0; fi
-  warn "Your latest commit message (\"$subj\") does not start with 'WI: $JIRA_ID:'."
+  local prefix_part=""
+  [[ -n "$CONVENTIONAL_PREFIX" ]] && prefix_part="${CONVENTIONAL_PREFIX}: "
+  warn "Your latest commit message (\"$subj\") does not start with '${prefix_part}WI: $JIRA_ID:'."
   hint "GitLab commit hooks may reject a push if the commit message is missing the Jira ID."
-  if confirm "Automatically prefix 'WI: $JIRA_ID: ' to your latest commit before pushing?" y n; then
-    local new_msg="WI: ${JIRA_ID}: ${subj}"
+  if confirm "Automatically prefix '${prefix_part}WI: $JIRA_ID: ' to your latest commit before pushing?" y n; then
+    local new_msg="${prefix_part}WI: ${JIRA_ID}: ${subj}"
     run git commit --no-verify --amend -m "$new_msg"
     ok "Updated commit message to: \"$new_msg\""
   fi
@@ -1847,6 +1899,38 @@ push_branch() {
   fi
 
   check_unpushed_commit_jira
+
+  # --squash: squash all local commits into one before pushing
+  if $DO_SQUASH && ! $DRY_RUN; then
+    local squash_count
+    squash_count=$(git rev-list --count "$REMOTE/$BASE_BRANCH..HEAD" -- 2>/dev/null || echo 0)
+    if [[ "$squash_count" -gt 1 ]]; then
+      step "Squashing $squash_count commit(s) into one"
+      warn "This will rewrite local commit history (not pushed commits)."
+      if ! $NONINTERACTIVE && ! $FORCE; then
+        if ! confirm "Proceed with squash?" y n; then
+          die "$EX_ABORT" "Squash cancelled."
+        fi
+      fi
+      # Get the latest commit message as the base for the squashed commit
+      local last_msg
+      last_msg=$(git log -1 --format=%s 2>/dev/null || true)
+      # Soft reset to base, keeping all changes staged
+      run git reset --soft "$REMOTE/$BASE_BRANCH"
+      # Amend/create the squashed commit
+      if [[ -n "$FORMATTED_MSG" ]]; then
+        run git commit --no-verify -m "$FORMATTED_MSG"
+      elif [[ -n "$last_msg" ]]; then
+        run git commit --no-verify -m "$last_msg"
+      else
+        run git commit --no-verify -m "WI: ${JIRA_ID}: squashed changes"
+      fi
+      ok "Squashed $squash_count commit(s) into 1."
+      SIM_COMMIT=true
+    elif [[ "$squash_count" -eq 1 ]]; then
+      info "Only 1 commit beyond base - no squash needed."
+    fi
+  fi
 
   local behind_base mt_rc=0
   behind_base=$(git rev-list --count "HEAD..$REMOTE/$BASE_BRANCH" --)
@@ -2398,6 +2482,13 @@ do_repo_status() {
       fi
       printf '  %sDevelop sync: %s%d ahead%s, %s%d behind%s%s\n' "$C_CYAN" \
         "$C_BOLD" "$ahead" "$C_RESET" "$C_BOLD" "$behind" "$C_RESET" "$C_RESET"
+      # Show what changed on origin/develop since last sync (the "behind" commits)
+      if [[ "$behind" -gt 0 && -n "$br" && "$br" != "$BASE_BRANCH" ]]; then
+        printf '  %sCommits on %s/%s not in %s:%s\n' "$C_DIM" "$rem" "$BASE_BRANCH" "$br" "$C_RESET"
+        git log --oneline "$br..$rem/$BASE_BRANCH" 2>/dev/null | while IFS= read -r cl; do
+          [[ -n "$cl" ]] && printf '     %s\n' "$cl"
+        done
+      fi
     else
       warn "Remote '$rem' does not have branch '$BASE_BRANCH'."
     fi
@@ -3083,13 +3174,14 @@ interactive_menu() {
 }
 
 reset_interactive_run_state() {
-  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
+  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
   COMPONENT=""; JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
   ASSIGNEE=""; REVIEWER=""; MR_PEOPLE_PROMPTED=false
   REPO_DIR=""; MULTI_REPOS=(); CUR_BRANCH=""; DETACHED=false
   BRANCH_NAME=""; SANITIZED=""; SIM_COMMIT=false; CARRY_CHANGES=false
   HAS_STAGED=false; FORMATTED_MSG=""; PUSH_URL=""; MR_TITLE=""; MR_BODY=""; MR_CREATED_VIA_PUSH=false; MR_MODE=""
   MR_EXISTS=false; MR_EXISTING_IID=""; MR_EXISTING_URL=""
+  CONVENTIONAL_PREFIX=""
 }
 
 # ------------------------------------------------------------------ main -----
