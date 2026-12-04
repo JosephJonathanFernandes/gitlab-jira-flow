@@ -502,6 +502,9 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--jira-api-token <token>` | | Jira API token for transitioning ticket status to "In Progress" |
 | `--gitlab-token <token>` | | GitLab API token for pipeline status checks before MR creation |
 | `--webhook-url <url>` | | Webhook URL (Teams/Slack) for push/MR notifications |
+| `--commit-template <file>` | | Load commit message from a template file |
+| `--mr-template <file>` | | Load MR description from a template file |
+| `--prune-remote` | | Prune stale remote-tracking branches before push |
 | `--type <type>` | `-t <type>` | Branch prefix type: `none` (default: `PROJ-123-title`), `feature`, `bugfix`, or `hotfix` |
 | `--desc "<title>"` | `-d "<title>"` | Required branch title / short description |
 | `--base <branch>` | `-b <branch>` | Target base branch (default: `develop`) |
@@ -635,6 +638,56 @@ export GIT_FLOW_WEBHOOK_URL=https://outlook.office.com/webhook/...
 ```
 
 Works with both Microsoft Teams webhooks (`outlook.com`, `webhook.office.com`) and Slack webhooks.
+
+### Auto-Assignee Per Component
+
+Auto-suggest an assignee based on the component you're working in. Set `GIT_FLOW_ASSIGNEE_<COMPONENT_NAME>` (component name in uppercase):
+
+```bash
+export GIT_FLOW_ASSIGNEE_DCM=jferna22
+export GIT_FLOW_ASSIGNEE_CAN=rkumar2
+```
+
+When you create a branch or MR in `dcm`, `jferna22` will be auto-suggested as assignee.
+
+### Failure Webhook Notification
+
+If `WEBHOOK_URL` is set, the script sends a notification when a push fails (in addition to the success notification):
+
+```bash
+export GIT_FLOW_WEBHOOK_URL=https://outlook.office.com/webhook/...
+./git_flow.sh --push --mr
+# Sends failure notification if push is rejected
+```
+
+Works with both Microsoft Teams and Slack webhooks.
+
+### Template File Loading
+
+Load commit messages or MR descriptions from template files:
+
+```bash
+# Commit message from template
+./git_flow.sh --commit-template commit_msg.txt --all --push --mr
+
+# MR description from template
+./git_flow.sh --mr-template mr_description.md --push --mr
+```
+
+Template files are plain text. For commit templates, the content is used as the commit description (the `WI: <JIRA-ID>:` prefix is added automatically). For MR templates, the content is used as the full MR description.
+
+### Remote Prune
+
+Prune stale remote-tracking branches (branches deleted on remote but still tracked locally):
+
+```bash
+./git_flow.sh --prune-remote --push --mr
+```
+
+The script will:
+1. Run `git remote prune <remote>` to remove stale remote-tracking refs
+2. Detect local branches that tracked deleted remote branches
+3. Offer to delete those stale local branches (interactive, can be skipped with `--yes`)
 
 ---
 

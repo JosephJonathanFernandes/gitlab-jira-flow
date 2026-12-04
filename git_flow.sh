@@ -124,6 +124,8 @@ JIRA_API_TOKEN="${GIT_FLOW_JIRA_API_TOKEN:-}"
 GITLAB_TOKEN="${GIT_FLOW_GITLAB_TOKEN:-}"
 WEBHOOK_URL="${GIT_FLOW_WEBHOOK_URL:-}"
 DO_WORKTREE=false; WORKTREE_NAME=""; WORKTREE_PATH=""
+COMMIT_TEMPLATE=""; MR_TEMPLATE=""
+DO_PRUNE_REMOTE=false
 
 # ---------------------------------------------------------------- output ------
 C_RESET=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_CYAN=""; C_BOLD=""; C_DIM=""
@@ -289,6 +291,9 @@ INPUTS
       --jira-api-token <token>  Jira API token for transitioning ticket status
       --gitlab-token <token>    GitLab API token for pipeline status checks
       --webhook-url <url>       Webhook URL (Teams/Slack) for push/MR notifications
+      --commit-template <file>  Load commit message from a template file
+      --mr-template <file>      Load MR description from a template file
+      --prune-remote            Prune stale remote-tracking branches before push
   -t, --type <type>             none | feature | bugfix | hotfix (default: none -> PROJ-123-title)
   -d, --desc "<text>"           Branch title / short description (required)
   -b, --base <branch>           Base/target branch               (default: $BASE_BRANCH)
@@ -325,6 +330,9 @@ EXAMPLES
   ./git_flow.sh --worktree feature/OSKDC33837-14809-ucl-10-02 --branch -j OSKDC33837-14809 -d "sequence diagrams"
   ./git_flow.sh --branch -j OSKDC33837-14809 -d "fix can parser" --jira-api-token \$JIRA_API_TOKEN
   ./git_flow.sh --push --mr --gitlab-token \$GITLAB_TOKEN --webhook-url \$WEBHOOK_URL
+  ./git_flow.sh --commit-template commit_msg.txt --all --push --mr
+  ./git_flow.sh --mr-template mr_description.md --push --mr
+  ./git_flow.sh --prune-remote --push --mr
 EOF
 }
 
@@ -383,6 +391,9 @@ parse_args() {
       --jira-api-token)    need_value "$@"; JIRA_API_TOKEN="$2"; shift ;;
       --gitlab-token)      need_value "$@"; GITLAB_TOKEN="$2"; shift ;;
       --webhook-url)       need_value "$@"; WEBHOOK_URL="$2"; shift ;;
+      --commit-template)   need_value "$@"; COMMIT_TEMPLATE="$2"; shift ;;
+      --mr-template)       need_value "$@"; MR_TEMPLATE="$2"; shift ;;
+      --prune-remote)      DO_PRUNE_REMOTE=true ;;
       --stash)         AUTO_STASH=true ;;
       --no-fetch)      NO_FETCH=true ;;
       --force)         FORCE=true ;;
@@ -406,7 +417,7 @@ parse_args() {
 MENU_MODE=false
 determine_mode() {
   if $DO_MR && ! $DO_WIZARD; then DO_PUSH=true; fi
-  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD && ! $DO_JIRA_STATUS && ! $DO_REPO_STATUS && ! $DO_INSTALL_HOOK && ! $DO_CLEANUP_STALE; then
+  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD && ! $DO_JIRA_STATUS && ! $DO_REPO_STATUS && ! $DO_INSTALL_HOOK && ! $DO_CLEANUP_STALE && ! $DO_PRUNE_REMOTE; then
     if [[ -n "$JIRA_ID$DESC$BRANCH_TYPE" ]] || $JIRA_FROM_BRANCH; then
       DO_BRANCH=true
     elif $NONINTERACTIVE; then
@@ -1409,6 +1420,13 @@ resolve_commit_jira() {
 }
 
 format_commit_message() {
+  # Load commit message from template file if specified
+  if [[ -n "$COMMIT_TEMPLATE" && -z "$COMMIT_MSG" && -f "$COMMIT_TEMPLATE" ]]; then
+    COMMIT_MSG=$(cat "$COMMIT_TEMPLATE")
+    info "Loaded commit message from template: $COMMIT_TEMPLATE"
+  elif [[ -n "$COMMIT_TEMPLATE" && ! -f "$COMMIT_TEMPLATE" ]]; then
+    die "$EX_STATE" "Commit template file not found: $COMMIT_TEMPLATE"
+  fi
   local m="$COMMIT_MSG" re key tries=0 wi_prefix="" ctype=""
   # Commit message format: "<type>: WI: <JIRA-ID>: <description>"
   # Where <type> is an optional conventional commit prefix (feat, fix, docs, etc.)
@@ -1693,6 +1711,20 @@ read_mr_people() {
     fi
   fi
 
+  # Component-based assignee auto-suggestion from config/env:
+  # GIT_FLOW_ASSIGNEE_<component_name> e.g. GIT_FLOW_ASSIGNEE_dcm=jferna22
+  if [[ -z "$ASSIGNEE" && -n "$REPO_DIR" ]]; then
+    local comp_name comp_assignee_var comp_assignee
+    comp_name=$(basename "$REPO_DIR")
+    comp_assignee_var="GIT_FLOW_ASSIGNEE_$(upper "$comp_name")"
+    comp_assignee="${!comp_assignee_var:-}"
+    if [[ -n "$comp_assignee" ]]; then
+      info "Auto-suggested assignee for '$comp_name': $comp_assignee (from \$$comp_assignee_var)"
+      ASSIGNEE="$comp_assignee"
+      LAST_ASSIGNEE="$comp_assignee"
+    fi
+  fi
+
   if [[ -z "$ASSIGNEE" ]]; then
     if prompt "GitLab Assignee CDS ID (optional, e.g. jfernan1 - Enter to skip)" "$LAST_ASSIGNEE"; then
       if [[ -n "$REPLY_VAL" ]]; then ASSIGNEE="$REPLY_VAL"; LAST_ASSIGNEE="$REPLY_VAL"; fi
@@ -1901,6 +1933,14 @@ send_webhook_notification() {
 }
 
 build_mr_metadata() {
+  # Load MR description from template file if specified
+  if [[ -n "$MR_TEMPLATE" && -f "$MR_TEMPLATE" ]]; then
+    MR_BODY=$(cat "$MR_TEMPLATE")
+    info "Loaded MR description from template: $MR_TEMPLATE"
+  elif [[ -n "$MR_TEMPLATE" && ! -f "$MR_TEMPLATE" ]]; then
+    die "$EX_STATE" "MR template file not found: $MR_TEMPLATE"
+  fi
+
   local base_ref="$REMOTE/$BASE_BRANCH" human nl last jira subj
   jira="$JIRA_ID"
   if [[ -z "$jira" ]]; then
@@ -2314,6 +2354,12 @@ push_branch() {
       send_webhook_notification "$notify_msg" "0078D4" "git_flow: Push Complete"
     fi
   else
+    # Send webhook notification on push failure
+    if [[ -n "$WEBHOOK_URL" ]]; then
+      local fail_msg
+      fail_msg="*$CUR_BRANCH* push to *$REMOTE* **FAILED**"
+      send_webhook_notification "$fail_msg" "D00000" "git_flow: Push Failed"
+    fi
     classify_push_failure
   fi
 }
@@ -2956,6 +3002,74 @@ do_cleanup_stale_branches() {
   fi
 }
 
+do_prune_remote() {
+  step "Prune Stale Remote-Tracking Branches"
+
+  local remote="${REMOTE:-origin}"
+  local pruned=0 failed=0
+
+  if $DRY_RUN; then
+    dry_echo git remote prune "$remote"
+    ok "Dry run: would prune stale remote-tracking branches from '$remote'."
+    return 0
+  fi
+
+  info "Pruning stale remote-tracking branches from '$remote'..."
+  if ! run git remote prune "$remote"; then
+    warn "Failed to prune remote '$remote'."
+    return 1
+  fi
+
+  # Also list and optionally delete local branches that track deleted remote branches
+  local -a stale_local=() b
+  while IFS= read -r b; do
+    [[ -z "$b" ]] && continue
+    # Check if the remote-tracking ref still exists
+    if ! git rev-parse --verify --quiet "refs/remotes/${remote}/${b#origin/}" 2>/dev/null; then
+      stale_local+=("$b")
+    fi
+  done < <(git branch --format='%(refname:short)' 2>/dev/null || true)
+
+  if [[ ${#stale_local[@]} -gt 0 ]]; then
+    printf '\n%sFound %d local branch(es) tracking deleted remote branches:%s\n' "$C_YELLOW" "${#stale_local[@]}" "$C_RESET"
+    for b in "${stale_local[@]}"; do
+      printf '  [%s] %s%s\n' "$C_YELLOW" "$b" "$C_RESET"
+    done
+
+    if $NONINTERACTIVE; then
+      warn "Non-interactive mode: will not delete local branches automatically."
+      hint "Run interactively to review and delete stale local branches."
+    else
+      printf '\n%s\n' \
+        "Options:" \
+        "  [d] Delete stale local branches" \
+        "  [k] Keep all (cancel)"
+      prompt "Choose action" "k" || true
+      local ans="${REPLY_VAL:-k}"
+
+      if [[ "$ans" == [dD] ]]; then
+        for b in "${stale_local[@]}"; do
+          if [[ "$b" == "$(git symbolic-ref --short HEAD 2>/dev/null || true)" ]]; then
+            warn "Skipping current branch: $b"
+            continue
+          fi
+          if git branch -D "$b" >/dev/null 2>&1; then
+            ok "Deleted stale local branch: $b"
+            pruned=$((pruned + 1))
+          else
+            warn "Failed to delete: $b"
+            failed=$((failed + 1))
+          fi
+        done
+      else
+        ok "Kept all stale local branches."
+      fi
+    fi
+  fi
+
+  ok "Prune complete: $pruned pruned, $failed failed."
+}
+
 do_undo_commit() {
   step "Undo Last Unpushed Commit"
   if $DETACHED || is_protected "$CUR_BRANCH"; then
@@ -3406,7 +3520,7 @@ interactive_menu() {
 }
 
 reset_interactive_run_state() {
-  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false; DO_WORKTREE=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
+  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false; DO_WORKTREE=false; DO_PRUNE_REMOTE=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
   COMPONENT=""; JIRA_ID=""; LAST_JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
   ASSIGNEE=""; REVIEWER=""; MR_PEOPLE_PROMPTED=false
   REPO_DIR=""; MULTI_REPOS=(); CUR_BRANCH=""; DETACHED=false
@@ -3418,6 +3532,7 @@ reset_interactive_run_state() {
   GITLAB_TOKEN="${GIT_FLOW_GITLAB_TOKEN:-}"
   WEBHOOK_URL="${GIT_FLOW_WEBHOOK_URL:-}"
   WORKTREE_NAME=""; WORKTREE_PATH=""
+  COMMIT_TEMPLATE=""; MR_TEMPLATE=""
 }
 
 # ------------------------------------------------------------------ main -----
@@ -3455,6 +3570,11 @@ main() {
 
   if $DO_CLEANUP_STALE; then
     do_cleanup_stale_branches
+    return 0
+  fi
+
+  if $DO_PRUNE_REMOTE; then
+    do_prune_remote
     return 0
   fi
 
