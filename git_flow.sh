@@ -125,7 +125,7 @@ GITLAB_TOKEN="${GIT_FLOW_GITLAB_TOKEN:-}"
 WEBHOOK_URL="${GIT_FLOW_WEBHOOK_URL:-}"
 DO_WORKTREE=false; WORKTREE_NAME=""; WORKTREE_PATH=""
 COMMIT_TEMPLATE=""; MR_TEMPLATE=""
-DO_PRUNE_REMOTE=false
+DO_PRUNE_REMOTE=false; DO_VALIDATE_CONFIG=false; DO_COMPLETION=false; DO_INSTALL_PUSH_HOOK=false
 
 # ---------------------------------------------------------------- output ------
 C_RESET=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_CYAN=""; C_BOLD=""; C_DIM=""
@@ -294,6 +294,9 @@ INPUTS
       --commit-template <file>  Load commit message from a template file
       --mr-template <file>      Load MR description from a template file
       --prune-remote            Prune stale remote-tracking branches before push
+      --validate-config         Validate .git_flowrc and environment variables at startup
+      --completion              Print bash/zsh shell completion script
+      --install-push-hook       Install a pre-push git hook that runs pre-push safety checks
   -t, --type <type>             none | feature | bugfix | hotfix (default: none -> PROJ-123-title)
   -d, --desc "<text>"           Branch title / short description (required)
   -b, --base <branch>           Base/target branch               (default: $BASE_BRANCH)
@@ -333,6 +336,9 @@ EXAMPLES
   ./git_flow.sh --commit-template commit_msg.txt --all --push --mr
   ./git_flow.sh --mr-template mr_description.md --push --mr
   ./git_flow.sh --prune-remote --push --mr
+  ./git_flow.sh --validate-config
+  ./git_flow.sh --completion
+  ./git_flow.sh --install-push-hook
 EOF
 }
 
@@ -394,6 +400,9 @@ parse_args() {
       --commit-template)   need_value "$@"; COMMIT_TEMPLATE="$2"; shift ;;
       --mr-template)       need_value "$@"; MR_TEMPLATE="$2"; shift ;;
       --prune-remote)      DO_PRUNE_REMOTE=true ;;
+      --validate-config)   DO_VALIDATE_CONFIG=true ;;
+      --completion)        DO_COMPLETION=true ;;
+      --install-push-hook) DO_INSTALL_PUSH_HOOK=true ;;
       --stash)         AUTO_STASH=true ;;
       --no-fetch)      NO_FETCH=true ;;
       --force)         FORCE=true ;;
@@ -417,7 +426,7 @@ parse_args() {
 MENU_MODE=false
 determine_mode() {
   if $DO_MR && ! $DO_WIZARD; then DO_PUSH=true; fi
-  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD && ! $DO_JIRA_STATUS && ! $DO_REPO_STATUS && ! $DO_INSTALL_HOOK && ! $DO_CLEANUP_STALE && ! $DO_PRUNE_REMOTE; then
+  if ! $DO_BRANCH && ! $DO_COMMIT && ! $DO_PUSH && ! $DO_MRTEXT && ! $DO_SYNC && ! $DO_STATUS && ! $DO_HEALTH && ! $DO_WIZARD && ! $DO_UNDO && ! $DO_UPDATE && ! $DO_DISCARD && ! $DO_JIRA_STATUS && ! $DO_REPO_STATUS && ! $DO_INSTALL_HOOK && ! $DO_CLEANUP_STALE && ! $DO_PRUNE_REMOTE && ! $DO_VALIDATE_CONFIG && ! $DO_COMPLETION && ! $DO_INSTALL_PUSH_HOOK; then
     if [[ -n "$JIRA_ID$DESC$BRANCH_TYPE" ]] || $JIRA_FROM_BRANCH; then
       DO_BRANCH=true
     elif $NONINTERACTIVE; then
@@ -1427,6 +1436,19 @@ format_commit_message() {
   elif [[ -n "$COMMIT_TEMPLATE" && ! -f "$COMMIT_TEMPLATE" ]]; then
     die "$EX_STATE" "Commit template file not found: $COMMIT_TEMPLATE"
   fi
+
+  # Template variable substitution for commit messages
+  if [[ -n "$COMMIT_MSG" ]]; then
+    COMMIT_MSG=$(printf '%s' "$COMMIT_MSG" \
+      | sed "s/{JIRA_ID}/${JIRA_ID:-}/g" \
+      | sed "s/{BRANCH}/${CUR_BRANCH:-}/g" \
+      | sed "s/{DESC}/${DESC:-}/g" \
+      | sed "s/{TYPE}/${CONVENTIONAL_PREFIX:-}/g" \
+      | sed "s/{BASE_BRANCH}/${BASE_BRANCH}/g" \
+      | sed "s/{REMOTE}/${REMOTE}/g")
+    info "Applied template variables to commit message."
+  fi
+
   local m="$COMMIT_MSG" re key tries=0 wi_prefix="" ctype=""
   # Commit message format: "<type>: WI: <JIRA-ID>: <description>"
   # Where <type> is an optional conventional commit prefix (feat, fix, docs, etc.)
@@ -1939,6 +1961,18 @@ build_mr_metadata() {
     info "Loaded MR description from template: $MR_TEMPLATE"
   elif [[ -n "$MR_TEMPLATE" && ! -f "$MR_TEMPLATE" ]]; then
     die "$EX_STATE" "MR template file not found: $MR_TEMPLATE"
+  fi
+
+  # Template variable substitution for MR description
+  if [[ -n "$MR_TEMPLATE" && -n "$MR_BODY" ]]; then
+    MR_BODY=$(printf '%s' "$MR_BODY" \
+      | sed "s/{JIRA_ID}/${JIRA_ID:-}/g" \
+      | sed "s/{BRANCH}/${CUR_BRANCH:-}/g" \
+      | sed "s/{BASE_BRANCH}/${BASE_BRANCH}/g" \
+      | sed "s/{REMOTE}/${REMOTE}/g" \
+      | sed "s/{DESC}/${DESC:-}/g" \
+      | sed "s/{TYPE}/${CONVENTIONAL_PREFIX:-}/g")
+    info "Applied template variables to MR description."
   fi
 
   local base_ref="$REMOTE/$BASE_BRANCH" human nl last jira subj
@@ -3070,6 +3104,225 @@ do_prune_remote() {
   ok "Prune complete: $pruned pruned, $failed failed."
 }
 
+# ------------------------------------------------ config validation -----------
+validate_config() {
+  step "Configuration Validation"
+
+  local errors=0 warnings=0
+
+  echo ""
+  echo "=== .git_flowrc files ==="
+  local found_cfg=false
+  for cf in "$WORKSPACE_ROOT/.git_flowrc" "$HOME/.git_flowrc"; do
+    if [[ -f "$cf" ]]; then
+      found_cfg=true
+      ok "Found: $cf"
+      while IFS='=' read -r key value; do
+        [[ "$key" =~ ^[[:space:]]*# ]] && continue
+        [[ -z "${key// /}" ]] && continue
+        key=$(trim "$key")
+        value=$(trim "$value")
+        value="${value%\"}"; value="${value#\"}"
+        value="${value%\'}"; value="${value#\'}"
+        echo "  $key = $value"
+      done < "$cf"
+    else
+      hint "Not found: $cf"
+    fi
+  done
+  if ! $found_cfg; then
+    warn "No .git_flowrc found (checked $WORKSPACE_ROOT/.git_flowrc and $HOME/.git_flowrc)"
+    warnings=$((warnings + 1))
+  fi
+
+  echo ""
+  echo "=== Environment variables ==="
+  local -a env_vars=(
+    "GIT_FLOW_BASE"
+    "GIT_FLOW_REMOTE"
+    "GIT_FLOW_ASSIGNEE"
+    "GIT_FLOW_REVIEWER"
+    "GIT_FLOW_JIRA_URL"
+    "GIT_FLOW_JIRA_PATTERN"
+    "GIT_FLOW_JIRA_API_TOKEN"
+    "GIT_FLOW_GITLAB_TOKEN"
+    "GIT_FLOW_WEBHOOK_URL"
+    "GIT_FLOW_WORKTREE_DIR"
+    "GIT_FLOW_PROTECTED"
+    "GIT_FLOW_MAX_DEPTH"
+    "GIT_FLOW_EXCLUDES"
+    "GIT_FLOW_JIRA_TARGET_STATUS"
+    "GIT_FLOW_GITLAB_HOST"
+  )
+  for ev in "${env_vars[@]}"; do
+    local val="${!ev:-}"
+    if [[ -n "$val" ]]; then
+      ok "$ev = $val"
+    else
+      hint "$ev = (unset)"
+    fi
+  done
+
+  echo ""
+  echo "=== Git configuration ==="
+  if command -v git >/dev/null 2>&1; then
+    local user_name user_email
+    user_name=$(git config user.name 2>/dev/null || true)
+    user_email=$(git config user.email 2>/dev/null || true)
+    [[ -n "$user_name" ]] && ok "git user.name = $user_name" || { warn "git user.name is not set"; errors=$((errors + 1)); }
+    [[ -n "$user_email" ]] && ok "git user.email = $user_email" || { warn "git user.email is not set"; errors=$((errors + 1)); }
+
+    local remote_count
+    remote_count=$(git remote 2>/dev/null | wc -l | tr -d ' ')
+    if [[ "$remote_count" -gt 0 ]]; then
+      ok "Git remotes configured: $(git remote 2>/dev/null | tr '\n' ' ')"
+    else
+      warn "No git remotes configured in $PWD"
+      warnings=$((warnings + 1))
+    fi
+  else
+    die "$EX_STATE" "git is not installed or not on PATH."
+  fi
+
+  echo ""
+  echo "=== CLI tools ==="
+  for tool in glab gh curl; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      ok "$tool is available"
+    else
+      hint "$tool is not installed (optional, needed for some features)"
+    fi
+  done
+
+  echo ""
+  if [[ $errors -eq 0 && $warnings -eq 0 ]]; then
+    ok "Configuration validation passed - no errors or warnings."
+  elif [[ $errors -eq 0 ]]; then
+    warn "Configuration validation passed with $warnings warning(s)."
+  else
+    die "$EX_STATE" "Configuration validation failed with $errors error(s) and $warnings warning(s)."
+  fi
+}
+
+# ------------------------------------------------------------ shell completion ---
+print_completion() {
+  cat <<'COMPLETION_EOF'
+# git_flow bash/zsh completion script
+# Source this file or add to your .bashrc / .zshrc:
+#   source <(./git_flow.sh --completion)
+
+_git_flow() {
+  local cur prev opts
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+  opts="
+    --help --version
+    --wizard --health --status --sync
+    --branch --commit --push --mr --mr-text
+    --undo-commit --update --discard
+    --component --jira --type --desc --base --remote
+    --assignee --reviewer
+    --jira-from-branch --jira-status --repo-status
+    --install-hook --cleanup-stale-branches
+    --squash --conventional-type
+    --worktree --jira-api-token --gitlab-token --webhook-url
+    --commit-template --mr-template --prune-remote
+    --validate-config --completion --install-push-hook
+    --dry-run --yes --no-fetch --force --no-color
+    --draft --all --model-only --carry --stash
+  "
+
+  if [[ ${COMP_CWORD} -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
+    return 0
+  fi
+
+  case "$prev" in
+    --component) COMPREPLY=( $(compgen -W "$(git_flow_list_components 2>/dev/null || echo '')" -- ${cur}) ) ;;
+    --commit-template|--mr-template) COMPREPLY=( $(compgen -f -- ${cur}) ) ;;
+    --jira-status) COMPREPLY=( $(compgen -W "${JIRA_ID:-}" -- ${cur}) ) ;;
+    *) COMPREPLY=() ;;
+  esac
+}
+
+complete -o default -o nospace -F _git_flow git_flow.sh
+complete -o default -o nospace -F _git_flow git_flow.bat
+complete -o default -o nospace -F _git_flow git_flow.ps1
+COMPLETION_EOF
+}
+
+# ---------------------------------------------------- pre-push hook installer ---
+install_push_hook() {
+  local hook_dir="$REPO_DIR/.git/hooks"
+  local hook_file="$hook_dir/pre-push"
+  local gd
+  gd=$(git rev-parse --absolute-git-dir 2>/dev/null || true)
+  hook_dir="$gd/hooks"
+  hook_file="$hook_dir/pre-push"
+
+  if [[ -z "$gd" ]]; then
+    die "$EX_STATE" "Not inside a git repository." "Run from within a git working tree."
+  fi
+
+  mkdir -p "$hook_dir"
+
+  # Backup existing hook if present
+  if [[ -f "$hook_file" ]] && ! grep -q "git_flow" "$hook_file" 2>/dev/null; then
+    cp "$hook_file" "${hook_file}.bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    warn "Existing pre-push hook backed up to ${hook_file}.bak.*"
+  fi
+
+  cat > "$hook_file" <<'HOOK_EOF'
+#!/usr/bin/env bash
+# git_flow pre-push hook
+# Runs safety checks before every git push.
+set -euo pipefail
+
+REMOTE="${1:-origin}"
+BRANCH="${2:-$(git symbolic-ref --short HEAD 2>/dev/null || echo HEAD)}"
+
+echo "[git_flow pre-push] Checking branch: $BRANCH on remote: $REMOTE"
+
+# 1. Check for uncommitted changes
+if [[ -n "$(git status --porcelain 2>/dev/null || true)" ]]; then
+  echo "[!!] Uncommitted changes detected. Commit or stash them before pushing."
+  exit 1
+fi
+
+# 2. Check that we're not on a protected branch
+case "$BRANCH" in
+  main|master|develop|release/*)
+    echo "[!!] Refusing to push to protected branch: $BRANCH"
+    exit 1
+    ;;
+esac
+
+# 3. Check commit message format for recent commits
+JIRA_PATTERN="${GIT_FLOW_JIRA_PATTERN:-[A-Z][A-Z0-9_]*-[0-9]+}"
+COMMITS_TO_CHECK=$(git log --format=%s "$REMOTE/$BRANCH..HEAD" 2>/dev/null || git log --format=%s -1 2>/dev/null || true)
+if [[ -n "$COMMITS_TO_CHECK" ]]; then
+  while IFS= read -r msg; do
+    [[ -z "$msg" ]] && continue
+    if ! printf '%s' "$msg" | grep -qE "^(WI:|[A-Za-z]+: WI:)\\[?${JIRA_PATTERN}\\]?"; then
+      echo "[!!] Commit message does not match required format: $msg"
+      echo "     Expected: WI: <JIRA-ID>: <description> or <type>: WI: <JIRA-ID>: <description>"
+      exit 1
+    fi
+  done <<< "$COMMITS_TO_CHECK"
+fi
+
+echo "[OK] Pre-push checks passed."
+exit 0
+HOOK_EOF
+
+  chmod +x "$hook_file"
+  ok "Pre-push hook installed at: $hook_file"
+  hint "The hook will run safety checks before every git push."
+  hint "Bypass with: git push --no-verify  (not recommended)"
+}
+
 do_undo_commit() {
   step "Undo Last Unpushed Commit"
   if $DETACHED || is_protected "$CUR_BRANCH"; then
@@ -3520,7 +3773,7 @@ interactive_menu() {
 }
 
 reset_interactive_run_state() {
-  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false; DO_WORKTREE=false; DO_PRUNE_REMOTE=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
+  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false; DO_WORKTREE=false; DO_PRUNE_REMOTE=false; DO_VALIDATE_CONFIG=false; DO_COMPLETION=false; DO_INSTALL_PUSH_HOOK=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
   COMPONENT=""; JIRA_ID=""; LAST_JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
   ASSIGNEE=""; REVIEWER=""; MR_PEOPLE_PROMPTED=false
   REPO_DIR=""; MULTI_REPOS=(); CUR_BRANCH=""; DETACHED=false
@@ -3575,6 +3828,21 @@ main() {
 
   if $DO_PRUNE_REMOTE; then
     do_prune_remote
+    return 0
+  fi
+
+  if $DO_VALIDATE_CONFIG; then
+    validate_config
+    return 0
+  fi
+
+  if $DO_COMPLETION; then
+    print_completion
+    return 0
+  fi
+
+  if $DO_INSTALL_PUSH_HOOK; then
+    install_push_hook
     return 0
   fi
 

@@ -505,6 +505,9 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--commit-template <file>` | | Load commit message from a template file |
 | `--mr-template <file>` | | Load MR description from a template file |
 | `--prune-remote` | | Prune stale remote-tracking branches before push |
+| `--validate-config` | | Validate .git_flowrc and environment variables at startup |
+| `--completion` | | Print bash/zsh shell completion script |
+| `--install-push-hook` | | Install a pre-push git hook that runs pre-push safety checks |
 | `--type <type>` | `-t <type>` | Branch prefix type: `none` (default: `PROJ-123-title`), `feature`, `bugfix`, or `hotfix` |
 | `--desc "<title>"` | `-d "<title>"` | Required branch title / short description |
 | `--base <branch>` | `-b <branch>` | Target base branch (default: `develop`) |
@@ -683,11 +686,82 @@ Prune stale remote-tracking branches (branches deleted on remote but still track
 ```bash
 ./git_flow.sh --prune-remote --push --mr
 ```
-
-The script will:
 1. Run `git remote prune <remote>` to remove stale remote-tracking refs
 2. Detect local branches that tracked deleted remote branches
 3. Offer to delete those stale local branches (interactive, can be skipped with `--yes`)
+
+### Configuration Validation (`--validate-config`)
+
+Validate your `.git_flowrc` files and environment variables before using the script:
+
+```bash
+./git_flow.sh --validate-config
+```
+
+This checks:
+- `.git_flowrc` files in repo root and home directory
+- All environment variables (GIT_FLOW_BASE, GIT_FLOW_REMOTE, GIT_FLOW_JIRA_URL, etc.)
+- Git user.name and user.email configuration
+- Configured git remotes
+- Availability of optional CLI tools (glab, gh, curl)
+
+### Shell Completion (`--completion`)
+
+Generate a bash/zsh completion script for tab-completing all flags:
+
+```bash
+# Source in your shell:
+source <(./git_flow.sh --completion)
+
+# Or add to your .bashrc / .zshrc:
+echo 'source <(./git_flow.sh --completion)' >> ~/.bashrc
+```
+
+### Pre-Push Hook (`--install-push-hook`)
+
+Install a `pre-push` git hook that runs safety checks before every push:
+
+```bash
+./git_flow.sh --install-push-hook
+```
+
+The hook checks:
+- No uncommitted changes
+- Not pushing to a protected branch (main, master, develop, release/*)
+- All commit messages match the `WI: <JIRA-ID>: <description>` format
+
+Bypass with `git push --no-verify` (not recommended).
+
+### Template Variable Substitution
+
+Template files support variable substitution:
+
+| Variable | Replaced With |
+|----------|-------------|
+| `{JIRA_ID}` | The Jira ticket ID (e.g. `OSKDC33837-14809`) |
+| `{BRANCH}` | Current branch name |
+| `{DESC}` | Branch description |
+| `{TYPE}` | Conventional commit type (e.g. `fix`, `feat`) |
+| `{BASE_BRANCH}` | Target base branch (e.g. `develop`) |
+| `{REMOTE}` | Remote name (e.g. `origin`) |
+
+Example commit template (`commit_msg.txt`):
+```
+{FIX}: {JIRA_ID}: {DESC}
+
+Fixes {JIRA_ID} on branch {BRANCH}.
+```
+
+Example MR template (`mr_description.md`):
+```
+## MR for {JIRA_ID}
+
+Branch: {BRANCH} -> {BASE_BRANCH}
+Remote: {REMOTE}
+
+Changes:
+- Description here
+```
 
 ---
 
