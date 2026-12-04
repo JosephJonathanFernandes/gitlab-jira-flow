@@ -23,6 +23,7 @@ This document covers every detail of the `git_flow` workflow assistant: why it e
 6. [Complete CLI Flags Reference](#6-complete-cli-flags-reference)
 7. [Environment Variables (Team Customization)](#7-environment-variables-team-customization)
 8. [Exit Codes Reference](#8-exit-codes-reference)
+8.5. [Advanced Features](#85-advanced-features)
 9. [Troubleshooting & Recovery Cheat-Sheet](#9-troubleshooting--recovery-cheat-sheet)
 10. [Safe Rollout & First-Time Verification Checklist (Company Codebase)](#10-safe-rollout--first-time-verification-checklist-company-codebase)
 
@@ -495,6 +496,12 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--repo-status <name>` | | Detailed status for a single repository (branch, changes by type, remote, develop sync ahead/behind) — faster than `--status` |
 | `--install-hook` | | Install a pre-commit git hook that validates `WI:` commit format and scans for secrets |
 | `--cleanup-stale-branches` | | List and delete branches whose MR/PR is already merged |
+| `--squash` | | Squash all local commits into one before pushing |
+| `--conventional-type <t>` | | Conventional commit prefix: `feat|fix|docs|refactor|test|chore|style|perf|ci|build|revert` (prepended to `WI:` prefix) |
+| `--worktree <name>` | | Create a linked git worktree for the new branch |
+| `--jira-api-token <token>` | | Jira API token for transitioning ticket status to "In Progress" |
+| `--gitlab-token <token>` | | GitLab API token for pipeline status checks before MR creation |
+| `--webhook-url <url>` | | Webhook URL (Teams/Slack) for push/MR notifications |
 | `--type <type>` | `-t <type>` | Branch prefix type: `none` (default: `PROJ-123-title`), `feature`, `bugfix`, or `hotfix` |
 | `--desc "<title>"` | `-d "<title>"` | Required branch title / short description |
 | `--base <branch>` | `-b <branch>` | Target base branch (default: `develop`) |
@@ -531,6 +538,10 @@ GIT_FLOW_JIRA_PATTERN=[A-Z][A-Z0-9_]*-[0-9]+
 GIT_FLOW_PROTECTED=release/*
 GIT_FLOW_MAX_DEPTH=10
 GIT_FLOW_EXCLUDES=.repo node_modules build
+GIT_FLOW_JIRA_API_TOKEN=your-jira-api-token
+GIT_FLOW_GITLAB_TOKEN=your-gitlab-api-token
+GIT_FLOW_WEBHOOK_URL=https://outlook.office.com/webhook/...
+GIT_FLOW_WORKTREE_DIR=$HOME/worktrees
 ```
 
 **Config precedence (lowest to highest):**
@@ -575,6 +586,55 @@ You can set these optional environment variables in your Windows profile or `~/.
 | `7` | A Git command failed (e.g. pre-commit hook failure, non-fast-forward push rejection) |
 | `8` | Branch pushed successfully, but automatic CLI MR creation failed (MR title & description are still printed and copied to clipboard) |
 | `130` | Cancelled by user (`q` or `Ctrl+C`) |
+
+---
+
+## 8.5. Advanced Features
+
+### Jira Ticket Status Transition
+
+When `GIT_FLOW_JIRA_API_TOKEN` and `GIT_FLOW_JIRA_URL` are set, the script automatically transitions your Jira ticket to "In Progress" (configurable via `GIT_FLOW_JIRA_TARGET_STATUS`) when you create a new branch:
+
+```bash
+export GIT_FLOW_JIRA_URL=https://jira.company.com
+export GIT_FLOW_JIRA_API_TOKEN=your-api-token
+./git_flow.sh --branch -j OSKDC33837-14809 -d "sequence diagrams"
+# Jira ticket OSKDC33837-14809 is transitioned to "In Progress"
+```
+
+### GitLab Pipeline Status Gate
+
+When `GIT_FLOW_GITLAB_TOKEN` is set, the script checks if the GitLab pipeline for your branch is green before creating an MR. If the pipeline is red/failed, it prompts you to confirm:
+
+```bash
+export GIT_FLOW_GITLAB_TOKEN=your-gl-token
+./git_flow.sh --push --mr
+# Checks pipeline status before creating MR
+```
+
+### Git Worktree Support
+
+Create a linked worktree for your new branch so you can work on multiple branches simultaneously without stashing:
+
+```bash
+./git_flow.sh --worktree feature/OSKDC33837-14809-ucl-10-02 --branch -j OSKDC33837-14809 -d "sequence diagrams"
+# Creates worktree at ~/worktrees/feature/OSKDC33837-14809-ucl-10-02
+# Switch with: cd ~/worktrees/feature/OSKDC33837-14809-ucl-10-02
+```
+
+Custom worktree directory: `export GIT_FLOW_WORKTREE_DIR=$HOME/my-worktrees`
+
+### Teams/Slack Webhook Notifications
+
+Send a notification to Microsoft Teams or Slack when a push/MR is completed:
+
+```bash
+export GIT_FLOW_WEBHOOK_URL=https://outlook.office.com/webhook/...
+./git_flow.sh --push --mr
+# Sends notification: "feature/OSKDC33837-14809 pushed to origin and MR created"
+```
+
+Works with both Microsoft Teams webhooks (`outlook.com`, `webhook.office.com`) and Slack webhooks.
 
 ---
 

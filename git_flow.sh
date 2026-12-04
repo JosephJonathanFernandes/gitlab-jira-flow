@@ -80,6 +80,9 @@ load_config() {
       GIT_FLOW_PROTECTED) [[ -z "${GIT_FLOW_PROTECTED:-}" ]] && EXTRA_PROTECTED="$value" ;;
       GIT_FLOW_MAX_DEPTH) [[ -z "${GIT_FLOW_MAX_DEPTH:-}" ]] && MAX_DEPTH="$value" ;;
       GIT_FLOW_EXCLUDES)  [[ -z "${GIT_FLOW_EXCLUDES:-}" ]] && EXCLUDE_DIRS="$EXCLUDE_DIRS $value" ;;
+      GIT_FLOW_JIRA_API_TOKEN) [[ -z "${GIT_FLOW_JIRA_API_TOKEN:-}" ]] && JIRA_API_TOKEN="$value" ;;
+      GIT_FLOW_GITLAB_TOKEN) [[ -z "${GIT_FLOW_GITLAB_TOKEN:-}" ]] && GITLAB_TOKEN="$value" ;;
+      GIT_FLOW_WEBHOOK_URL) [[ -z "${GIT_FLOW_WEBHOOK_URL:-}" ]] && WEBHOOK_URL="$value" ;;
     esac
     # Rebuild regexes after potential pattern changes
     JIRA_REGEX="^${JIRA_PATTERN}\$"
@@ -117,6 +120,10 @@ MR_EXISTS=false; MR_EXISTING_IID=""; MR_EXISTING_URL=""
 LOGFILE=""; REPLY_VAL=""; PICKED=""
 MATCHES=(); PRUNE_ARGS=()
 CONVENTIONAL_PREFIX=""
+JIRA_API_TOKEN="${GIT_FLOW_JIRA_API_TOKEN:-}"
+GITLAB_TOKEN="${GIT_FLOW_GITLAB_TOKEN:-}"
+WEBHOOK_URL="${GIT_FLOW_WEBHOOK_URL:-}"
+DO_WORKTREE=false; WORKTREE_NAME=""; WORKTREE_PATH=""
 
 # ---------------------------------------------------------------- output ------
 C_RESET=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_CYAN=""; C_BOLD=""; C_DIM=""
@@ -278,6 +285,10 @@ INPUTS
       --cleanup-stale-branches  List and delete branches whose MR/PR is already merged
       --squash                  Squash all local commits into one before pushing
       --conventional-type <t>   Conventional commit prefix: feat|fix|docs|refactor|test|chore (prepended to WI: prefix)
+      --worktree <name>         Create a linked git worktree for the new branch
+      --jira-api-token <token>  Jira API token for transitioning ticket status
+      --gitlab-token <token>    GitLab API token for pipeline status checks
+      --webhook-url <url>       Webhook URL (Teams/Slack) for push/MR notifications
   -t, --type <type>             none | feature | bugfix | hotfix (default: none -> PROJ-123-title)
   -d, --desc "<text>"           Branch title / short description (required)
   -b, --base <branch>           Base/target branch               (default: $BASE_BRANCH)
@@ -311,6 +322,9 @@ EXAMPLES
   ./git_flow.sh --cleanup-stale-branches --dry-run
   ./git_flow.sh -c dcm --commit "handle empty frame" --all --push --mr --squash
   ./git_flow.sh -c dcm --commit "handle empty frame" --all --push --mr --conventional-type fix
+  ./git_flow.sh --worktree feature/OSKDC33837-14809-ucl-10-02 --branch -j OSKDC33837-14809 -d "sequence diagrams"
+  ./git_flow.sh --branch -j OSKDC33837-14809 -d "fix can parser" --jira-api-token \$JIRA_API_TOKEN
+  ./git_flow.sh --push --mr --gitlab-token \$GITLAB_TOKEN --webhook-url \$WEBHOOK_URL
 EOF
 }
 
@@ -365,6 +379,10 @@ parse_args() {
       --cleanup-stale-branches) DO_CLEANUP_STALE=true ;;
       --squash)            DO_SQUASH=true ;;
       --conventional-type) need_value "$@"; CONVENTIONAL_PREFIX="$2"; shift ;;
+      --worktree)          need_value "$@"; DO_WORKTREE=true; WORKTREE_NAME="$2"; shift ;;
+      --jira-api-token)    need_value "$@"; JIRA_API_TOKEN="$2"; shift ;;
+      --gitlab-token)      need_value "$@"; GITLAB_TOKEN="$2"; shift ;;
+      --webhook-url)       need_value "$@"; WEBHOOK_URL="$2"; shift ;;
       --stash)         AUTO_STASH=true ;;
       --no-fetch)      NO_FETCH=true ;;
       --force)         FORCE=true ;;
@@ -1287,6 +1305,17 @@ do_branch() {
     fi
     ok "Now on ${C_BOLD}$BRANCH_NAME${C_RESET} (branched from latest $BASE_BRANCH)."
   fi
+
+  # --worktree: create a linked worktree for the new branch
+  if $DO_WORKTREE; then
+    create_worktree "$BRANCH_NAME"
+  fi
+
+  # Transition Jira ticket to "In Progress" if API token is configured
+  if [[ -n "$JIRA_ID" && -n "$JIRA_API_TOKEN" && -n "$JIRA_URL" ]]; then
+    transition_jira_ticket "$JIRA_ID" || true
+  fi
+
   printf '\n%s\n' "Next:  edit/review code, then run from Main Repo:"
   printf '%s\n' "  $SELF"
 }
@@ -1700,6 +1729,177 @@ url_encode() {
   printf '%s' "$out"
 }
 
+# ----------------------------------------------- Jira ticket status transition ---
+# Transition a Jira ticket to "In Progress" via Jira REST API.
+# Needs JIRA_API_TOKEN and JIRA_URL env vars / config.
+transition_jira_ticket() {
+  local jira_id="$1"
+  local token="${JIRA_API_TOKEN:-}"
+  local base_url="${JIRA_URL:-}"
+  local status_field="${GIT_FLOW_JIRA_STATUS_FIELD:-status}"
+  local target_status="${GIT_FLOW_JIRA_TARGET_STATUS:-In Progress}"
+
+  if [[ -z "$token" ]]; then
+    hint "Jira API token not set (GIT_FLOW_JIRA_API_TOKEN) - skipping Jira status transition."
+    return 1
+  fi
+  if [[ -z "$base_url" ]]; then
+    hint "Jira URL not set (GIT_FLOW_JIRA_URL) - skipping Jira status transition."
+    return 1
+  fi
+
+  base_url="${base_url%/}"
+  local api_url="${base_url}/rest/api/2/issue/${jira_id}"
+  local payload
+  payload=$(printf '{"fields":{"%s":{"name":"%s"}}}' "$status_field" "$target_status")
+
+  local out rc=0
+  if $DRY_RUN; then
+    dry_echo curl -s -X PUT "$api_url" -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d "$payload"
+    return 0
+  fi
+
+  out=$(curl -s -X PUT "$api_url" \
+    -H "Authorization: Bearer $token" \
+    -H "Content-Type: application/json" \
+    -d "$payload" 2>&1) || rc=$?
+
+  if [[ $rc -ne 0 ]] || printf '%s' "$out" | grep -qE '"errorMessages"|"Unauthorized"|"401"|"403"'; then
+    warn "Jira status transition failed for $jira_id."
+    hint "Response: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  ok "Jira ticket $jira_id transitioned to '$target_status'."
+}
+
+# ----------------------------------------------- GitLab pipeline status check ---
+# Check if the latest pipeline for the current branch is green.
+# Needs GITLAB_TOKEN env var / config.
+check_gitlab_pipeline() {
+  local token="${GITLAB_TOKEN:-}"
+  local project_id
+  project_id=$(git remote get-url "$REMOTE" 2>/dev/null | sed 's/.*://;s/.git$//' | tr '/' '%2F' | sed 's/^%2F//')
+
+  if [[ -z "$token" ]]; then
+    hint "GitLab token not set (GIT_FLOW_GITLAB_TOKEN) - skipping pipeline check."
+    return 0
+  fi
+
+  local api_url="https://gitlab.com/api/v4/projects/${project_id}/pipelines"
+  # Support self-managed GitLab via GIT_FLOW_GITLAB_HOST
+  local gitlab_host="${GIT_FLOW_GITLAB_HOST:-gitlab.com}"
+  if [[ "$gitlab_host" != "gitlab.com" ]]; then
+    api_url="https://${gitlab_host}/api/v4/projects/${project_id}/pipelines"
+  fi
+
+  local out rc=0
+  if $DRY_RUN; then
+    dry_echo curl -s "$api_url?ref=$CUR_BRANCH&per_page=1" -H "PRIVATE-TOKEN: $token"
+    return 0
+  fi
+
+  out=$(curl -s "$api_url?ref=$CUR_BRANCH&per_page=1" \
+    -H "PRIVATE-TOKEN: $token" 2>&1) || rc=$?
+
+  if [[ $rc -ne 0 ]]; then
+    warn "GitLab pipeline check failed (network error)."
+    return 1
+  fi
+
+  local status
+  status=$(printf '%s' "$out" | grep -oE '"status":"[a-z]+"' | head -n 1 | sed 's/"status":"//;s/"//')
+
+  if [[ "$status" == "success" ]]; then
+    ok "GitLab pipeline for $CUR_BRANCH is green."
+    return 0
+  elif [[ "$status" == "failed" || "$status" == "canceled" ]]; then
+    warn "GitLab pipeline for $CUR_BRANCH is $status."
+    return 1
+  elif [[ -z "$status" ]]; then
+    hint "No pipeline found for $CUR_BRANCH (or API error)."
+    hint "Response: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  else
+    info "GitLab pipeline for $CUR_BRANCH is $status (pending/running)."
+    return 0
+  fi
+}
+
+# ------------------------------------------------------------ git worktree -----
+# Create a linked worktree for the new branch.
+create_worktree() {
+  local branch_name="$1"
+  local worktree_name="${WORKTREE_NAME:-$branch_name}"
+  local base_dir="${GIT_FLOW_WORKTREE_DIR:-$HOME/worktrees}"
+  local worktree_path="${base_dir}/${worktree_name}"
+
+  if $DRY_RUN; then
+    dry_echo git worktree add "$worktree_path" "$branch_name"
+    WORKTREE_PATH="$worktree_path"
+    return 0
+  fi
+
+  mkdir -p "$base_dir"
+  if [[ -d "$worktree_path" ]]; then
+    warn "Worktree path already exists: $worktree_path"
+    return 1
+  fi
+
+  info "Creating worktree at: $worktree_path"
+  if ! run git worktree add "$worktree_path" "$branch_name"; then
+    warn "Failed to create worktree."
+    return 1
+  fi
+
+  ok "Worktree created: $worktree_path"
+  WORKTREE_PATH="$worktree_path"
+  hint "Switch to it with: cd $worktree_path"
+}
+
+# --------------------------------------------------- Teams/Slack webhook -------
+# Send a notification via webhook (Microsoft Teams or Slack).
+send_webhook_notification() {
+  local url="${WEBHOOK_URL:-}"
+  local message="$1"
+  local color="${2:-0078D4}"
+  local title="${3:-git_flow}"
+
+  if [[ -z "$url" ]]; then
+    return 0  # No webhook configured - silently skip
+  fi
+
+  local payload
+  # Detect Teams webhook vs Slack webhook
+  if [[ "$url" == *"webhook.office.com"* ]] || [[ "$url" == *"outlook.com"* ]]; then
+    # Microsoft Teams format
+    payload=$(printf '{"@type":"MessageCard","@context":"http://schema.org/extensions","themeColor":"%s","summary":"%s","sections":[{"activityTitle":"%s","activitySubtitle":"%s","facts":[{"name":"Branch","value":"%s"},{"name":"Jira","value":"%s"}]}]}' \
+      "$color" "$title" "$title" "$message" "$CUR_BRANCH" "${JIRA_ID:-N/A}")
+  else
+    # Slack format
+    payload=$(printf '{"text":"%s","attachments":[{"color":"%s","fields":[{"title":"Branch","value":"%s","short":true},{"title":"Jira","value":"%s","short":true}]}]}' \
+      "$message" "$color" "$CUR_BRANCH" "${JIRA_ID:-N/A}")
+  fi
+
+  local out rc=0
+  if $DRY_RUN; then
+    dry_echo curl -s -X POST "$url" -H "Content-Type: application/json" -d "$payload"
+    return 0
+  fi
+
+  out=$(curl -s -X POST "$url" \
+    -H "Content-Type: application/json" \
+    -d "$payload" 2>&1) || rc=$?
+
+  if [[ $rc -ne 0 ]]; then
+    warn "Webhook notification failed."
+    hint "Response: $(printf '%s' "$out" | head -c 200)"
+    return 1
+  fi
+
+  ok "Notification sent via webhook."
+}
+
 build_mr_metadata() {
   local base_ref="$REMOTE/$BASE_BRANCH" human nl last jira subj
   jira="$JIRA_ID"
@@ -2047,6 +2247,23 @@ push_branch() {
     else
       ok "Pushed ${C_BOLD}$CUR_BRANCH${C_RESET} -> $REMOTE (upstream tracking set)."
     fi
+
+    # GitLab pipeline status gate before MR creation
+    if $DO_MR && [[ -n "$GITLAB_TOKEN" ]]; then
+      if ! check_gitlab_pipeline; then
+        warn "Pipeline is not green for $CUR_BRANCH."
+        if $NONINTERACTIVE || ! $FORCE; then
+          if ! confirm "Push succeeded but pipeline is not green. Create MR anyway?" y n; then
+            die "$EX_STATE" "MR creation blocked - pipeline not green." \
+              "Fix pipeline issues, then re-run: $SELF --push --mr" \
+              "Or bypass with: --force"
+          fi
+        else
+          warn "Bypassing pipeline check due to --force."
+        fi
+      fi
+    fi
+
     if $use_gitlab_opts; then
       MR_CREATED_VIA_PUSH=true
       if $DRY_RUN; then
@@ -2084,6 +2301,17 @@ push_branch() {
       enc_base=$(url_encode "$BASE_BRANCH")
       enc_title=$(url_encode "$MR_TITLE")
       PUSH_URL="${PUSH_URL}${sep}merge_request%5Btarget_branch%5D=${enc_base}&merge_request%5Btitle%5D=${enc_title}&merge_request%5Bforce_remove_source_branch%5D=1"
+    fi
+
+    # Send webhook notification (Teams/Slack) on successful push/MR
+    if [[ -n "$WEBHOOK_URL" ]]; then
+      local notify_msg
+      if [[ -n "$PUSH_URL" ]]; then
+        notify_msg="*$CUR_BRANCH* pushed to *$REMOTE* and MR created: <$PUSH_URL|View MR>"
+      else
+        notify_msg="*$CUR_BRANCH* pushed to *$REMOTE*"
+      fi
+      send_webhook_notification "$notify_msg" "0078D4" "git_flow: Push Complete"
     fi
   else
     classify_push_failure
@@ -2962,6 +3190,8 @@ do_multi_branch() {
         run git checkout -b "$target_branch" --no-track "$REMOTE/$BASE_BRANCH"
       fi
       ok "[$label] Created branch '$target_branch' (changes stashed)."
+      if $DO_WORKTREE; then create_worktree "$target_branch"; fi
+      if [[ -n "$JIRA_ID" && -n "$JIRA_API_TOKEN" && -n "$JIRA_URL" ]]; then transition_jira_ticket "$JIRA_ID" || true; fi
     else
       # carry (default)
       if ! try git checkout -b "$target_branch"; then
@@ -2996,6 +3226,8 @@ do_multi_branch() {
         esac
       fi
       ok "[$label] Created branch '$target_branch' (carried uncommitted changes safely)."
+      if $DO_WORKTREE; then create_worktree "$target_branch"; fi
+      if [[ -n "$JIRA_ID" && -n "$JIRA_API_TOKEN" && -n "$JIRA_URL" ]]; then transition_jira_ticket "$JIRA_ID" || true; fi
     fi
     created=$((created + 1))
     i=$((i + 1))
@@ -3174,14 +3406,18 @@ interactive_menu() {
 }
 
 reset_interactive_run_state() {
-  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
-  COMPONENT=""; JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
+  DO_BRANCH=false; DO_COMMIT=false; DO_PUSH=false; DO_MR=false; DO_MRTEXT=false; DO_JIRA_STATUS=false; DO_REPO_STATUS=false; DO_INSTALL_HOOK=false; DO_CLEANUP_STALE=false; DO_SQUASH=false; DO_WORKTREE=false; DO_SYNC=false; DO_WIZARD=false; DO_UNDO=false; DO_UPDATE=false; DO_DISCARD=false
+  COMPONENT=""; JIRA_ID=""; LAST_JIRA_ID=""; BRANCH_TYPE=""; DESC=""; COMMIT_MSG=""
   ASSIGNEE=""; REVIEWER=""; MR_PEOPLE_PROMPTED=false
   REPO_DIR=""; MULTI_REPOS=(); CUR_BRANCH=""; DETACHED=false
   BRANCH_NAME=""; SANITIZED=""; SIM_COMMIT=false; CARRY_CHANGES=false
   HAS_STAGED=false; FORMATTED_MSG=""; PUSH_URL=""; MR_TITLE=""; MR_BODY=""; MR_CREATED_VIA_PUSH=false; MR_MODE=""
   MR_EXISTS=false; MR_EXISTING_IID=""; MR_EXISTING_URL=""
   CONVENTIONAL_PREFIX=""
+  JIRA_API_TOKEN="${GIT_FLOW_JIRA_API_TOKEN:-}"
+  GITLAB_TOKEN="${GIT_FLOW_GITLAB_TOKEN:-}"
+  WEBHOOK_URL="${GIT_FLOW_WEBHOOK_URL:-}"
+  WORKTREE_NAME=""; WORKTREE_PATH=""
 }
 
 # ------------------------------------------------------------------ main -----
