@@ -126,6 +126,7 @@ WEBHOOK_URL="${GIT_FLOW_WEBHOOK_URL:-}"
 DO_WORKTREE=false; WORKTREE_NAME=""; WORKTREE_PATH=""
 COMMIT_TEMPLATE=""; MR_TEMPLATE=""
 DO_PRUNE_REMOTE=false; DO_VALIDATE_CONFIG=false; DO_COMPLETION=false; DO_INSTALL_PUSH_HOOK=false
+RETRY_REPO=""; MENU_ACTION_RC=0; STASH_PROBE_FILE=""
 
 # ---------------------------------------------------------------- output ------
 C_RESET=""; C_RED=""; C_GREEN=""; C_YELLOW=""; C_CYAN=""; C_BOLD=""; C_DIM=""
@@ -149,6 +150,44 @@ die() {
     if [[ -n "$h" ]]; then hint "$h"; fi
   done
   exit "$code"
+}
+
+# --------------------------------------------- menu-safe action execution -----
+# Runs a function in a subshell so any failure (die/exit/unexpected) is contained
+# and the interactive menu can continue instead of terminating the whole script.
+# The exit code is stored in MENU_ACTION_RC.
+run_in_menu() {
+  set +e
+  trap - ERR
+  ( set -eEuo pipefail; trap 'on_error $? $LINENO "$BASH_COMMAND"' ERR; "$@" )
+  MENU_ACTION_RC=$?
+  set -e
+  trap 'on_error $? $LINENO "$BASH_COMMAND"' ERR
+}
+
+# Prints a human-readable reason for a failed menu action and how to recover.
+report_menu_failure() {
+  local rc="$1" reason=""
+  case "$rc" in
+    1)   reason="unexpected error" ;;
+    2)   reason="usage error or missing input" ;;
+    3)   reason="repository, component or base branch not found" ;;
+    4)   reason="repository state blocked the action (dirty tree, conflicts, in-progress operation)" ;;
+    5)   reason="network, VPN or authentication failure" ;;
+    6)   reason="protected branch blocked the action" ;;
+    7)   reason="git command failed" ;;
+    8)   reason="branch pushed but MR creation failed" ;;
+    130) reason="cancelled by user" ;;
+    *)   reason="unknown error" ;;
+  esac
+  printf '\n'
+  if [[ "$rc" -eq 130 ]]; then
+    warn "Action cancelled. Returning to the menu."
+  else
+    warn "Action failed (exit $rc: $reason). Returning to the menu - your work was not lost."
+    hint "The error details are printed above. Fix the cause, then retry from the menu."
+    hint "Preview safely with --dry-run, or run --validate-config to check your setup."
+  fi
 }
 
 # ------------------------------------------------------ traps / cleanup ------
@@ -859,17 +898,22 @@ setup_ssh_env() {
   if $NONINTERACTIVE; then export GIT_TERMINAL_PROMPT=0; fi
 }
 
+# Refresh CUR_BRANCH / DETACHED from the current repository without any network access.
+refresh_repo_state() {
+  if git symbolic-ref -q HEAD >/dev/null 2>&1; then
+    DETACHED=false; CUR_BRANCH=$(git symbolic-ref --short HEAD)
+  else
+    DETACHED=true; CUR_BRANCH=""
+  fi
+}
+
 preflight() {
   step "Pre-flight checks"
   if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     die "$EX_STATE" "'$REPO_DIR' is not a valid git working tree." "Is the submodule initialised? git submodule update --init"
   fi
   detect_repo_state
-  if git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    DETACHED=false; CUR_BRANCH=$(git symbolic-ref --short HEAD)
-  else
-    DETACHED=true; CUR_BRANCH=""
-  fi
+  refresh_repo_state
   if ! git rev-parse --verify -q HEAD >/dev/null 2>&1; then
     die "$EX_STATE" "This repository has no commits yet." "Make an initial commit or clone from the remote first."
   fi
@@ -1224,6 +1268,21 @@ check_branch_free() {
 }
 
 # ------------------------------------------------------- action: branch ------
+# Stash tracked changes, remembering the stash message. When running inside the
+# menu subshell, the message is also written to STASH_PROBE_FILE so the parent
+# shell can still remind the user about the stash after the subshell exits.
+stash_changes() {
+  local msg="$1"
+  run git stash push -m "$msg"
+  if ! $DRY_RUN; then
+    STASH_CREATED=true
+    STASH_MSG="$msg"
+    if [[ -n "${STASH_PROBE_FILE:-}" ]]; then
+      printf '%s' "$msg" > "$STASH_PROBE_FILE" 2>/dev/null || true
+    fi
+  fi
+}
+
 guard_dirty_for_branch() {
   CARRY_CHANGES=false
   local changes
@@ -1237,9 +1296,7 @@ guard_dirty_for_branch() {
     return 0
   fi
   if $AUTO_STASH; then
-    STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $BRANCH_NAME"
-    run git stash push -m "$STASH_MSG"
-    if ! $DRY_RUN; then STASH_CREATED=true; fi
+    stash_changes "git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $BRANCH_NAME"
     ok "Changes stashed."
     return 0
   fi
@@ -1291,9 +1348,7 @@ do_branch() {
       prompt "Enter choice" "1" || true
       case "$(lower "$REPLY_VAL")" in
         1|stash)
-          STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $BRANCH_NAME"
-          run git stash push -m "$STASH_MSG"
-          if ! $DRY_RUN; then STASH_CREATED=true; fi
+          stash_changes "git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $BRANCH_NAME"
           ok "Changes stashed."
           if sync_local_base_branch; then
             run git checkout -b "$BRANCH_NAME"
@@ -3547,9 +3602,7 @@ do_multi_branch() {
       warn "[$label] Skipped."; skipped=$((skipped + 1)); i=$((i + 1)); continue
     fi
     if [[ "$action" == "stash" ]]; then
-      STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $target_branch"
-      run git stash push -m "$STASH_MSG"
-      if ! $DRY_RUN; then STASH_CREATED=true; fi
+      stash_changes "git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $target_branch"
       ok "[$label] Changes stashed."
       if sync_local_base_branch; then
         run git checkout -b "$target_branch"
@@ -3574,9 +3627,7 @@ do_multi_branch() {
         prompt "Enter choice" "1" || true
         case "$(lower "$REPLY_VAL")" in
           1|stash)
-            STASH_MSG="git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $target_branch"
-            run git stash push -m "$STASH_MSG"
-            if ! $DRY_RUN; then STASH_CREATED=true; fi
+            stash_changes "git_flow auto-stash $(date +%Y%m%d-%H%M%S) before $target_branch"
             ok "[$label] Changes stashed."
             if sync_local_base_branch; then
               run git checkout -b "$target_branch"
@@ -3752,23 +3803,59 @@ interactive_menu() {
     "  [8] Discard unwanted file changes (saves a safety stash backup first)" \
     "  [q] Quit"
   local c
-  read -r -p "Enter choice: " c || die "$EX_ABORT" "Input closed - aborting."
-  case "$c" in
-    0) DO_WIZARD=true ;;
-    1) DO_BRANCH=true ;;
-    2) DO_COMMIT=true
-       if confirm "Push to '$REMOTE' after committing?" y y; then DO_PUSH=true; fi ;;
-    3) DO_PUSH=true ;;
-    4) DO_MRTEXT=true ;;
-    5) DO_SYNC=true ;;
-    6) DO_UNDO=true ;;
-    7) DO_UPDATE=true ;;
-    8) DO_DISCARD=true ;;
-    q|Q) info "Bye."; exit 0 ;;
-    *) die "$EX_USAGE" "Invalid choice '$c'." ;;
-  esac
+  while true; do
+    read -r -p "Enter choice: " c || die "$EX_ABORT" "Input closed - aborting."
+    case "$c" in
+      0) DO_WIZARD=true ;;
+      1) DO_BRANCH=true ;;
+      2) DO_COMMIT=true
+         if confirm "Push to '$REMOTE' after committing?" y y; then DO_PUSH=true; fi ;;
+      3) DO_PUSH=true ;;
+      4) DO_MRTEXT=true ;;
+      5) DO_SYNC=true ;;
+      6) DO_UNDO=true ;;
+      7) DO_UPDATE=true ;;
+      8) DO_DISCARD=true ;;
+      q|Q) info "Bye."; exit 0 ;;
+      *) warn "Invalid choice '$c' - enter 0-8, or 'q' to quit."; continue ;;
+    esac
+    break
+  done
   if $DO_PUSH; then
     select_mr_mode_interactive
+  fi
+}
+
+# Executes whichever action the user selected (CLI flag or interactive menu).
+run_selected_action() {
+  local start_dir="$1"
+  if $DO_SYNC; then
+    if [[ -n "$COMPONENT" ]]; then
+      ensure_base_ref
+      sync_local_base_branch || true
+    else
+      do_sync_all "$start_dir"
+    fi
+  elif $DO_WIZARD; then
+    do_wizard
+  elif $DO_UNDO; then
+    do_undo_commit
+  elif $DO_UPDATE; then
+    do_update_from_base
+  elif $DO_DISCARD; then
+    do_discard_files
+  elif $DO_BRANCH; then
+    do_branch
+  elif $DO_MRTEXT; then
+    do_mr_text
+  elif $DO_JIRA_STATUS; then
+    do_jira_status
+  elif $DO_REPO_STATUS; then
+    do_repo_status
+  elif $DO_CLEANUP_STALE; then
+    do_cleanup_stale_branches
+  else
+    do_commit_push
   fi
 }
 
@@ -3861,15 +3948,36 @@ main() {
 
   while true; do
     cd "$start_dir" || die "$EX_NOTFOUND" "Cannot enter $start_dir"
-    if $DO_SYNC && [[ -z "$COMPONENT" ]]; then
+
+    # After a failed menu action, re-enter the same repository's menu directly
+    # (skip the workspace dashboard / repo selection and the slow fetch preflight).
+    local retry_in_menu=false
+    if $MENU_MODE && [[ -n "$RETRY_REPO" && -d "$RETRY_REPO" ]]; then
+      retry_in_menu=true
+      REPO_DIR="$RETRY_REPO"
+    fi
+    RETRY_REPO=""
+
+    if $DO_SYNC && [[ -z "$COMPONENT" ]] && ! $retry_in_menu; then
       setup_ssh_env
       do_sync_all "$start_dir"
     else
-      resolve_repo
+      if ! $retry_in_menu; then
+        resolve_repo
+      fi
       if [[ ${#MULTI_REPOS[@]} -gt 1 ]]; then
         setup_ssh_env
-        do_multi_branch "$start_dir" "${MULTI_REPOS[@]}"
-      elif $DO_SYNC && [[ -z "$COMPONENT" ]]; then
+        if $MENU_MODE; then
+          run_in_menu do_multi_branch "$start_dir" "${MULTI_REPOS[@]}"
+          if [[ $MENU_ACTION_RC -ne 0 ]]; then
+            report_menu_failure "$MENU_ACTION_RC"
+            reset_interactive_run_state
+            continue
+          fi
+        else
+          do_multi_branch "$start_dir" "${MULTI_REPOS[@]}"
+        fi
+      elif $DO_SYNC && [[ -z "$COMPONENT" ]] && ! $retry_in_menu; then
         setup_ssh_env
         do_sync_all "$start_dir"
       else
@@ -3877,38 +3985,54 @@ main() {
         REPO_DIR=$(pwd)
         ok "Working in: $REPO_DIR"
         setup_ssh_env
-        preflight
+
+        if $retry_in_menu; then
+          # Refresh state without network; report problems but still show the menu.
+          local saved_no_fetch=$NO_FETCH
+          NO_FETCH=true
+          run_in_menu preflight
+          NO_FETCH=$saved_no_fetch
+          if [[ $MENU_ACTION_RC -ne 0 ]]; then
+            report_menu_failure "$MENU_ACTION_RC"
+            hint "You can still try another action, or quit with 'q'."
+          fi
+          refresh_repo_state
+          if [[ -n "$(git remote 2>/dev/null)" ]]; then resolve_remote_name; fi
+        elif $MENU_MODE; then
+          run_in_menu preflight
+          if [[ $MENU_ACTION_RC -ne 0 ]]; then
+            report_menu_failure "$MENU_ACTION_RC"
+            RETRY_REPO="$REPO_DIR"
+            continue
+          fi
+          refresh_repo_state
+          resolve_remote_name
+        else
+          preflight
+        fi
         show_status
 
         if $MENU_MODE; then interactive_menu; fi
 
-        if $DO_SYNC; then
-          if [[ -n "$COMPONENT" ]]; then
-            ensure_base_ref
-            sync_local_base_branch || true
-          else
-            do_sync_all "$start_dir"
+        if $MENU_MODE; then
+          # Run the action isolated so any failure returns to this menu
+          # instead of terminating the whole script.
+          STASH_PROBE_FILE=$(mktemp)
+          run_in_menu run_selected_action "$start_dir"
+          if [[ -s "$STASH_PROBE_FILE" ]]; then
+            STASH_CREATED=true
+            STASH_MSG=$(cat "$STASH_PROBE_FILE")
           fi
-        elif $DO_WIZARD; then
-          do_wizard
-        elif $DO_UNDO; then
-          do_undo_commit
-        elif $DO_UPDATE; then
-          do_update_from_base
-        elif $DO_DISCARD; then
-          do_discard_files
-        elif $DO_BRANCH; then
-          do_branch
-        elif $DO_MRTEXT; then
-          do_mr_text
-        elif $DO_JIRA_STATUS; then
-          do_jira_status
-        elif $DO_REPO_STATUS; then
-          do_repo_status
-        elif $DO_CLEANUP_STALE; then
-          do_cleanup_stale_branches
+          rm -f "$STASH_PROBE_FILE" 2>/dev/null || true
+          STASH_PROBE_FILE=""
+          if [[ $MENU_ACTION_RC -ne 0 ]]; then
+            report_menu_failure "$MENU_ACTION_RC"
+            RETRY_REPO="$REPO_DIR"
+            reset_interactive_run_state
+            continue
+          fi
         else
-          do_commit_push
+          run_selected_action "$start_dir"
         fi
       fi
     fi

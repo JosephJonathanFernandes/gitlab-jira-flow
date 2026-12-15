@@ -19,6 +19,7 @@ This document covers every detail of the `git_flow` workflow assistant: why it e
    - [Phase 7: Action 3 — Pushing & Raising the GitLab MR](#phase-7-action-3--pushing--raising-the-gitlab-mr)
    - [Phase 8: Action 4 — Generating MR Text Only](#phase-8-action-4--generating-mr-text-only)
    - [Phase 9: Multi-Component Loop](#phase-9-multi-component-loop)
+   - [Phase 10: Menu Failure Resilience](#phase-10-menu-failure-resilience-never-kicked-out-mid-task)
 5. [Fast One-Line CLI Commands (Non-Menu Usage)](#5-fast-one-line-cli-commands-non-menu-usage)
 6. [Complete CLI Flags Reference](#6-complete-cli-flags-reference)
 7. [Environment Variables (Team Customization)](#7-environment-variables-team-customization)
@@ -437,6 +438,26 @@ At the end of an interactive action, the script returns to the Main Repo root an
 Work on another component / perform another action in this workspace? [y/N]:
 ```
 - If you type **`y`**, it displays the refreshed **Workspace Overview Dashboard**, lets you pick the next component, and **remembers your Jira ID (`[PROJ-123]`)** as the default for the next branch or commit!
+
+---
+
+### Phase 10: Menu Failure Resilience (Never Kicked Out Mid-Task)
+
+If a command fails while you are working inside the interactive menu (for example a push is rejected, a rebase hits conflicts, or a branch already exists), the script **does not exit**. Instead it:
+
+1. **Prints the failure reason**, e.g.:
+   ```text
+   [ERR] Branch 'feature/PROJ-123-fix' already exists locally.
+   [!!] Action failed (exit 4: repository state blocked the action). Returning to the menu - your work was not lost.
+        -> The error details are printed above. Fix the cause, then retry from the menu.
+   ```
+2. **Returns you to the same repository's action menu** (without re-running the slow `fetch --all` preflight).
+3. Keeps looping until **you** choose `[q] Quit` (or press Ctrl+C).
+
+Additional guarantees:
+- An **invalid menu choice** just re-prompts instead of exiting.
+- Each action runs **isolated** (in a subshell), so a failure cannot corrupt the rest of your session, and any `git stash` created before the failure is still reported to you at exit.
+- Exit codes are unchanged for scripted/CLI usage: outside the menu, a failure still exits with its documented code (see Section 8).
 
 ---
 
