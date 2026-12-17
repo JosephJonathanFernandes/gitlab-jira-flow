@@ -1,4 +1,4 @@
-# AUTOSAR Git + Jira + GitLab Complete Documentation (`git_flow` v3.0)
+# AUTOSAR Git + Jira + GitLab Complete Documentation (`git_flow` v3.1.0)
 
 This document covers every detail of the `git_flow` workflow assistant: why it exists, where to put it, how to run it, every screen and prompt in sequence, every safety check and edge case, all command-line flags, environment variables, exit codes, and recovery steps.
 
@@ -19,10 +19,12 @@ This document covers every detail of the `git_flow` workflow assistant: why it e
    - [Phase 7: Action 3 — Pushing & Raising the GitLab MR](#phase-7-action-3--pushing--raising-the-gitlab-mr)
    - [Phase 8: Action 4 — Generating MR Text Only](#phase-8-action-4--generating-mr-text-only)
    - [Phase 9: Multi-Component Loop](#phase-9-multi-component-loop)
+   - [Phase 10: Menu Failure Resilience](#phase-10-menu-failure-resilience-never-kicked-out-mid-task)
 5. [Fast One-Line CLI Commands (Non-Menu Usage)](#5-fast-one-line-cli-commands-non-menu-usage)
 6. [Complete CLI Flags Reference](#6-complete-cli-flags-reference)
 7. [Environment Variables (Team Customization)](#7-environment-variables-team-customization)
 8. [Exit Codes Reference](#8-exit-codes-reference)
+8.5. [Advanced Features](#85-advanced-features)
 9. [Troubleshooting & Recovery Cheat-Sheet](#9-troubleshooting--recovery-cheat-sheet)
 10. [Safe Rollout & First-Time Verification Checklist (Company Codebase)](#10-safe-rollout--first-time-verification-checklist-company-codebase)
 
@@ -54,9 +56,10 @@ Copy these files into your **Main AUTOSAR Project Root folder**:
 My_AUTOSAR_Project/                <-- Place all git_flow files HERE (Main Repo Root)
  ├── .git/                         (Main repository)
  ├── .repo/                        (Optional .repo directory)
- ├── git_flow.bat                  <-- Windows launcher (PowerShell / CMD / Double-click)
- ├── git_flow.ps1                  <-- PowerShell engine (Windows PowerShell 5.1+ / PS 7+)
- ├── git_flow.sh                   <-- Bash engine (Git Bash / WSL / Linux / macOS)
+ ├── git_flow.bat                  <-- Windows launcher (legacy, see deprecation note below)
+ ├── git_flow.ps1                  <-- PowerShell engine (legacy, see deprecation note below)
+ ├── git_flow.sh                   <-- Bash engine — canonical, fully-featured (Git Bash / WSL / Linux / macOS)
+ ├── .gitattributes                <-- Line-ending rules (.sh/.md = LF, .ps1/.bat = CRLF)
  ├── GIT_FLOW_PLAYBOOK.md          <-- This documentation
  └── components/                   (Nested AUTOSAR component folders)
       ├── can/                     (.git inside)
@@ -68,6 +71,13 @@ My_AUTOSAR_Project/                <-- Place all git_flow files HERE (Main Repo 
 Many corporate Windows laptops block `.ps1` scripts by default with:
 `File git_flow.ps1 cannot be loaded. The file is not digitally signed (PSSecurityException).`
 Running **`.\git_flow.bat`** automatically invokes PowerShell with `-NoProfile -ExecutionPolicy Bypass` for that single run—so it works on every Windows PC without admin rights. It also pauses before closing if someone double-clicks `git_flow.bat` in Windows File Explorer.
+
+> **Deprecation note (v3.1.0):** `git_flow.ps1` / `git_flow.bat` are now **legacy**. All new features
+> (`.git_flowrc`, `--jira-status`, `--repo-status`, `--worktree`, webhooks, `--squash`, conventional
+> commit prefixes, template files, shell completion, `--validate-config`, pre-push hook, and menu
+> failure resilience) are implemented **only in `git_flow.sh`**. To avoid maintaining two engines in
+> parallel, standardize on `git_flow.sh` via **Git Bash or WSL** on Windows. The `.ps1`/`.bat` files
+> remain in the repo for basic workflow compatibility but will not receive new features.
 
 ---
 
@@ -96,8 +106,7 @@ Below is the exact chronological sequence of what happens when you run `.\git_fl
 
 ```mermaid
 flowchart TD
-    A["Run .\git_flow.bat from Main Repo"] --> B["Optional: Enable Dry-Run Mode?"]
-    B --> C["Scan Main Repo + All Nested Component Repos"]
+    A["Run .\git_flow.bat from Main Repo"] --> C["Scan Main Repo + All Nested Component Repos"]
     C --> D["Display Workspace Overview Dashboard"]
     D --> E{"What do you select?"}
     
@@ -125,10 +134,10 @@ flowchart TD
 
 ### Phase 1: Startup & Explicit Dry-Run Mode (`--dry-run`)
 
-Running `.\git_flow.bat` or `./git_flow.sh` starts immediately in **Normal Mode** (no startup prompt).
-To preview commands without modifying anything, pass `--dry-run` (or `-n`):
+Running `.\git_flow.bat` or `./git_flow.sh` starts immediately in **Normal Mode** — there is **no startup prompt**. To preview commands without modifying anything, pass `--dry-run` (or `-n`):
 - Read-only checks (`git status`, `git fetch --all`, conflict checks) still run so the preview is 100% accurate.
 - Every command that would modify your repo (`git checkout`, `git pull`, `git add`, `git commit`, `git push`) is **not executed**—it is only printed in yellow as `[dry-run] would run: git ...`.
+- During dry-run, push/MR/commit success messages are prefixed with `(simulated)` instead of `[OK]` so you never mistake a preview for a real action.
 
 ---
 
@@ -160,8 +169,15 @@ In large 45+ repo workspaces, run `.\git_flow.bat --health` (or `./git_flow.sh -
 Repositories: 45
 
 Changed:
-  osk-arch-design-model (2 file(s))
+  osk-arch-design-model (2 file(s)) [CURRENT]
   bl-app (1 file(s))
+
+Change types:
+  Modified:
+    osk-arch-design-model (1 modified)
+    bl-app (1 modified)
+  Untracked:
+    osk-arch-design-model (1 untracked)
 
 Ahead of remote:
   none
@@ -174,7 +190,12 @@ On develop:
   swc-gen
 ```
 
-#### What you can type at `Select repository`:
+#### What the health markers mean:
+- **`[CURRENT]`** (next to a repo name): That's the repository your terminal is currently inside.
+- **`Modified` / `Untracked` / `Deleted`**: Changes are broken down by type so you know exactly what action each repo needs (e.g. untracked files need `git add` first; deleted files may need `git rm`).
+- **`^` (Cyan row in dashboard):** Working tree is clean, but it is on a task branch with **local commits that have not been pushed to GitLab yet** (`1 unpushed commit(s) ready to push`).
+- **Blank marker (Green/Gray row):** Working tree is clean with nothing unpushed.
+- **`[DETACHED@371a656 (manifest-managed)]`:** The component is in **Detached HEAD** state at commit `371a656` (normal for `.repo` manifest-managed components like `rte`, `ucl-gen`, `mcal-gen` when not actively being edited).
 - **A number (`1`–`4`):** Selects that repository.
 - **Multiple numbers or names (`2 3` or `can,dcm`):** Launches **Multi-Component Branching** — enter your Jira ID, prefix, and branch title **once**, and the script fetches, syncs `develop`, and creates the exact same branch across all selected components in one step!
 - **A component folder name (`dcm` or `components/dcm`):** Finds and selects that component directly. (If two nested repos have the same folder name, it shows a numbered pick-list to disambiguate).
@@ -239,11 +260,11 @@ When you choose **`[1] Start New Branch`** from the menu (or run `.\git_flow.bat
 
 #### Step 5.1: Jira ID, Prefix Type & Mandatory Branch Title
 1. **Jira Task ID (Auto-Detected from Branch or Changed Files):**
-   - Automatically checks for a Jira ID (like `OSKDC33837-14809`) in:
+   - Automatically checks for a Jira ID (like `OSKDC33837-14809`) in priority order:
      1. Your **current branch name** (e.g. `feature/OSKDC33837-14809-ucl-10-02`)
-     2. **Changed / untracked file names**
-     3. **Added/modified lines in your diff** (e.g. Jira ID inside a Rhapsody or C comment)
-     4. The **last Jira ID** used in this session
+     2. The **last commit message** (e.g. `OSKDC33837-14809: fix can parser`)
+     3. Your **interactive prompt** (press Enter to accept the detected default)
+   - *(File content scanning was intentionally removed — Jira IDs found in documentation or multiple files could pick the wrong ticket.)*
    - Pre-fills `[OSKDC33837-14809]` at the prompt so you just press **Enter** — or pass `--jira-from-branch` on the CLI to extract it automatically without prompting!
    - Automatically converts lowercase (`oskdc33837-14809` -> `OSKDC33837-14809`) and validates against `<PROJECT_KEY>-<NUMBER>`.
 2. **Branch Prefix / Type:**
@@ -276,16 +297,18 @@ When you choose **`[1] Start New Branch`** from the menu (or run `.\git_flow.bat
   - The script offers to save them on a safety branch first:
     `Create safety branch 'rescue/detached-<sha>' to keep them? [Y/n]`
 - **Case: You have uncommitted modified files (e.g. Rhapsody `.rpwx` / `.sbsx` edits made before branching):**
-  - Lists the modified files and asks:
+  - By default, the script **carries** your uncommitted changes onto the new branch (just like Git itself):
+    - Runs `git checkout -b <branch-name>` directly so your open Rhapsody / model files are **carried onto the new branch without being stashed, reverted, or touched on disk**.
+    - If your current base is behind `origin/develop`, it reminds you to run `[7] Update branch with latest develop` after committing.
+  - If the checkout fails because an untracked file conflicts with the new branch, it asks:
     ```text
-    How would you like to handle these uncommitted changes?
-      [1] Carry changes to new branch (recommended - keeps modified files untouched)
-      [2] Stash changes and create clean branch off latest develop
-      [3] Cancel
-    Enter choice [1]:
+    How would you like to proceed?
+      [1] Stash changes and create clean branch
+      [2] Skip this repository
+      [3] Cancel all
     ```
-  - **Option `[1]` (Default — Carry changes, or `--carry`):** Runs `git checkout -b <branch-name>` directly so your open Rhapsody / model files are **carried onto the new branch without being stashed, reverted, or touched on disk**. (If your current base is behind `origin/develop`, it reminds you to run `[7] Update branch with latest develop` after committing.)
-  - **Option `[2]` (Stash, or `--stash`):** Runs `git stash push -m "git_flow auto-stash <timestamp> before <branch>"`, syncs `develop`, creates a clean branch off latest `develop`, and prints a reminder on how to restore with `git stash pop`.
+  - **`--stash`** (auto-stash mode): If you pass `--stash`, it stashes tracked changes before creating a clean branch off latest `develop`, then prints a reminder on how to restore with `git stash pop`.
+  - **Multi-component branching:** Before touching any repo, the script scans all selected repos and presents Carry/Stash/Skip decisions **upfront** for repos with uncommitted changes — so you're not interrupted mid-loop halfway through.
 
 #### Step 5.4: Finding, Checking Out & Pulling `develop`, Then Creating Your Branch
 1. Verifies `origin/develop` exists on the remote (explicitly fetching `+refs/heads/develop:refs/remotes/origin/develop` if missing from local remote-tracking refs).
@@ -329,13 +352,14 @@ What if you forgot to create a branch first, and edited files (or even made comm
    - If someone passed `--jira PROJ-999` while on a `PROJ-123` branch, it warns and blocks to prevent linking a commit to the wrong Jira ticket.
 
 #### Step 6.3: Smart Commit Message Formatting
-- Prompts: `Commit description (PROJ-123 will be added automatically):`
-- Whether a developer types just the description OR includes the Jira ID themselves, the script normalizes it cleanly into **`PROJ-123: <description>`** without ever duplicating the Jira ID:
-  - `handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `PROJ-123 handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `PROJ-123: handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `[PROJ-123] handle empty frame` -> **`PROJ-123: handle empty frame`**
-  - `PROJ-123 - handle empty frame` -> **`PROJ-123: handle empty frame`**
+- Prompts: `Commit description (WI: PROJ-123 will be added automatically):`
+- Whether a developer types just the description OR includes the Jira ID themselves, the script normalizes it cleanly into **`WI: PROJ-123: <description>`** without ever duplicating the Jira ID:
+  - `handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `WI: PROJ-123 handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `WI: PROJ-123: handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `[PROJ-123] handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+  - `PROJ-123 - handle empty frame` -> **`WI: PROJ-123: handle empty frame`**
+- All commits run with **`git commit --no-verify`** to skip slow pre-commit hooks (e.g. Klocwork / devNext code analysis) that can block commits on corporate laptops.
 - **Blocks empty descriptions:** If someone only types `PROJ-123` with no description, it rejects it (`Commit message cannot be just the Jira ID - please add a description of what changed`) and asks again.
 
 #### Step 6.4: Staging Files (All Files, Rhapsody Model Files Only, OR Interactive File Picker)
@@ -374,7 +398,7 @@ Right after committing (or when you pick **`[3] Push existing commits`**):
 3. **In-Memory Merge Conflict Prediction Against `origin/develop`:**
    - Checks if `origin/develop` has received new commits from other teammates since you branched.
    - If `origin/develop` is ahead, it runs `git merge-tree --write-tree HEAD origin/develop` in memory (without touching your working files):
-     - **If conflicts exist:** Warns `WARNING: The MR will have MERGE CONFLICTS with develop!` and asks `Push anyway even though it has merge conflicts with 'develop'? [y/N]`.
+     - **If conflicts exist:** Warns `WARNING: The MR will have MERGE CONFLICTS with develop!` and asks `Push anyway even though it has merge conflicts with 'develop'? [y/N]`. If VS Code is installed, offers to open the conflicting files directly for resolution.
      - **If no conflicts:** Confirms `No conflicts detected with origin/develop` and offers to **automatically update your branch before pushing** (using `git rebase origin/develop` if never pushed yet, or a safe `git merge --no-edit origin/develop` if already pushed — never requiring a force-push!).
 4. **Choose How to Raise the MR (GitLab GUI in Microsoft Edge vs. Auto-Create from CLI):**
    - Right before pushing, the script asks:
@@ -425,6 +449,26 @@ Work on another component / perform another action in this workspace? [y/N]:
 
 ---
 
+### Phase 10: Menu Failure Resilience (Never Kicked Out Mid-Task)
+
+If a command fails while you are working inside the interactive menu (for example a push is rejected, a rebase hits conflicts, or a branch already exists), the script **does not exit**. Instead it:
+
+1. **Prints the failure reason**, e.g.:
+   ```text
+   [ERR] Branch 'feature/PROJ-123-fix' already exists locally.
+   [!!] Action failed (exit 4: repository state blocked the action). Returning to the menu - your work was not lost.
+        -> The error details are printed above. Fix the cause, then retry from the menu.
+   ```
+2. **Returns you to the same repository's action menu** (without re-running the slow `fetch --all` preflight).
+3. Keeps looping until **you** choose `[q] Quit` (or press Ctrl+C).
+
+Additional guarantees:
+- An **invalid menu choice** just re-prompts instead of exiting.
+- Each action runs **isolated** (in a subshell), so a failure cannot corrupt the rest of your session, and any `git stash` created before the failure is still reported to you at exit.
+- Exit codes are unchanged for scripted/CLI usage: outside the menu, a failure still exits with its documented code (see Section 8).
+
+---
+
 ## 5. Fast One-Line CLI Commands (Non-Menu Usage)
 
 For developers who prefer single-line commands instead of the interactive menu, run these from the **Main Project Root**:
@@ -466,7 +510,7 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--status` | | Scan Main Repo + all nested components and show branches, changed files (`*`), and unpushed commits (`^`) |
 | `--sync` | | Run `git fetch --all --prune`, checkout `develop`, and `git pull --ff-only` across all workspace repos (or single repo if `-c` is given) |
 | `--branch` | | Fetch, sync `develop`, and create a new Jira branch (implied if `-j` / `-d` / `-t` are passed without `--commit`/`--push`) |
-| `--commit "<msg>"` | `-m "<msg>"` | Commit staged (or `--all`) changes with automatic `<JIRA-ID>: <msg>` prefix |
+| `--commit "<msg>"` | `-m "<msg>"` | Commit staged (or `--all`) changes with automatic `WI: <JIRA-ID>: <msg>` prefix (`--no-verify` applied automatically) |
 | `--push` | `-p` | Push current branch with `git push --set-upstream` and generate/copy MR title & description |
 | `--mr` | | Push and auto-create the Merge Request on GitLab (via GitLab push options or `glab`/`gh`) |
 | `--draft` | | When used with `--mr`, creates the Merge Request as a **Draft** MR |
@@ -476,7 +520,23 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--discard` | | Safely discard unwanted modified/untracked files (automatically saves a `git stash` backup first) |
 | `--component <name>` | `-c <name>` | Target component repo name (e.g. `dcm`), relative path (`components/dcm`), or comma-separated list for multi-component branching (`can,dcm`) |
 | `--jira <ID>` | `-j <ID>` | Jira Task ID (e.g. `OSKDC33837-14809`) |
-| `--jira-from-branch` | | Automatically extract the Jira ID from the current branch name or changed files/diff |
+| `--jira-from-branch` | | Automatically extract the Jira ID from the current branch name (or last commit) |
+| `--jira-status <ID>` | | Show branches, unique commits, modified files & MR status for a Jira ID across all matching branches |
+| `--repo-status <name>` | | Detailed status for a single repository (branch, changes by type, remote, develop sync ahead/behind) — faster than `--status` |
+| `--install-hook` | | Install a pre-commit git hook that validates `WI:` commit format and scans for secrets |
+| `--cleanup-stale-branches` | | List and delete branches whose MR/PR is already merged |
+| `--squash` | | Squash all local commits into one before pushing |
+| `--conventional-type <t>` | | Conventional commit prefix: `feat|fix|docs|refactor|test|chore|style|perf|ci|build|revert` (prepended to `WI:` prefix) |
+| `--worktree <name>` | | Create a linked git worktree for the new branch |
+| `--jira-api-token <token>` | | Jira API token for transitioning ticket status to "In Progress" |
+| `--gitlab-token <token>` | | GitLab API token for pipeline status checks before MR creation |
+| `--webhook-url <url>` | | Webhook URL (Teams/Slack) for push/MR notifications |
+| `--commit-template <file>` | | Load commit message from a template file |
+| `--mr-template <file>` | | Load MR description from a template file |
+| `--prune-remote` | | Prune stale remote-tracking branches before push |
+| `--validate-config` | | Validate .git_flowrc and environment variables at startup |
+| `--completion` | | Print bash/zsh shell completion script |
+| `--install-push-hook` | | Install a pre-push git hook that runs pre-push safety checks |
 | `--type <type>` | `-t <type>` | Branch prefix type: `none` (default: `PROJ-123-title`), `feature`, `bugfix`, or `hotfix` |
 | `--desc "<title>"` | `-d "<title>"` | Required branch title / short description |
 | `--base <branch>` | `-b <branch>` | Target base branch (default: `develop`) |
@@ -493,6 +553,38 @@ Both `git_flow.ps1` / `git_flow.bat` and `git_flow.sh` accept identical flags (P
 | `--force` | | Bypass branch-name convention, Jira-ID mismatch, or secret-file warnings (**never** bypasses protected-branch blocking) |
 | `--no-color` | | Disable terminal colors |
 | `--help` / `--version` | `-h` | Print help or version (`2.2.0`) |
+
+---
+
+### 6.5. Config File (`.git_flowrc`)
+
+For team-shared defaults, create a `.git_flowrc` file in your **Main Repo root** (or in your home directory `~/.git_flowrc` for personal defaults). The repo-level file takes precedence over the home-level file.
+
+**Format:** `KEY=VALUE` (shell-compatible), comments start with `#`.
+
+```text
+# .git_flowrc example
+GIT_FLOW_BASE=develop
+GIT_FLOW_REMOTE=origin
+GIT_FLOW_ASSIGNEE=jfernan1
+GIT_FLOW_REVIEWER=rkumar2,asmith3
+GIT_FLOW_JIRA_URL=https://jira.company.com
+GIT_FLOW_JIRA_PATTERN=[A-Z][A-Z0-9_]*-[0-9]+
+GIT_FLOW_PROTECTED=release/*
+GIT_FLOW_MAX_DEPTH=10
+GIT_FLOW_EXCLUDES=.repo node_modules build
+GIT_FLOW_JIRA_API_TOKEN=your-jira-api-token
+GIT_FLOW_GITLAB_TOKEN=your-gitlab-api-token
+GIT_FLOW_WEBHOOK_URL=https://outlook.office.com/webhook/...
+GIT_FLOW_WORKTREE_DIR=$HOME/worktrees
+```
+
+**Config precedence (lowest to highest):**
+1. Hardcoded defaults in the script
+2. `.git_flowrc` values (repo-level overrides home-level)
+3. Environment variables (always win)
+
+This lets your team commit shared defaults to version control while individual developers can still override via environment variables.
 
 ---
 
@@ -529,6 +621,176 @@ You can set these optional environment variables in your Windows profile or `~/.
 | `7` | A Git command failed (e.g. pre-commit hook failure, non-fast-forward push rejection) |
 | `8` | Branch pushed successfully, but automatic CLI MR creation failed (MR title & description are still printed and copied to clipboard) |
 | `130` | Cancelled by user (`q` or `Ctrl+C`) |
+
+---
+
+## 8.5. Advanced Features
+
+### Jira Ticket Status Transition
+
+When `GIT_FLOW_JIRA_API_TOKEN` and `GIT_FLOW_JIRA_URL` are set, the script automatically transitions your Jira ticket to "In Progress" (configurable via `GIT_FLOW_JIRA_TARGET_STATUS`) when you create a new branch:
+
+```bash
+export GIT_FLOW_JIRA_URL=https://jira.company.com
+export GIT_FLOW_JIRA_API_TOKEN=your-api-token
+./git_flow.sh --branch -j OSKDC33837-14809 -d "sequence diagrams"
+# Jira ticket OSKDC33837-14809 is transitioned to "In Progress"
+```
+
+### GitLab Pipeline Status Gate
+
+When `GIT_FLOW_GITLAB_TOKEN` is set, the script checks if the GitLab pipeline for your branch is green before creating an MR. If the pipeline is red/failed, it prompts you to confirm:
+
+```bash
+export GIT_FLOW_GITLAB_TOKEN=your-gl-token
+./git_flow.sh --push --mr
+# Checks pipeline status before creating MR
+```
+
+### Git Worktree Support
+
+Create a linked worktree for your new branch so you can work on multiple branches simultaneously without stashing:
+
+```bash
+./git_flow.sh --worktree feature/OSKDC33837-14809-ucl-10-02 --branch -j OSKDC33837-14809 -d "sequence diagrams"
+# Creates worktree at ~/worktrees/feature/OSKDC33837-14809-ucl-10-02
+# Switch with: cd ~/worktrees/feature/OSKDC33837-14809-ucl-10-02
+```
+
+Custom worktree directory: `export GIT_FLOW_WORKTREE_DIR=$HOME/my-worktrees`
+
+### Teams/Slack Webhook Notifications
+
+Send a notification to Microsoft Teams or Slack when a push/MR is completed:
+
+```bash
+export GIT_FLOW_WEBHOOK_URL=https://outlook.office.com/webhook/...
+./git_flow.sh --push --mr
+# Sends notification: "feature/OSKDC33837-14809 pushed to origin and MR created"
+```
+
+Works with both Microsoft Teams webhooks (`outlook.com`, `webhook.office.com`) and Slack webhooks.
+
+### Auto-Assignee Per Component
+
+Auto-suggest an assignee based on the component you're working in. Set `GIT_FLOW_ASSIGNEE_<COMPONENT_NAME>` (component name in uppercase):
+
+```bash
+export GIT_FLOW_ASSIGNEE_DCM=jferna22
+export GIT_FLOW_ASSIGNEE_CAN=rkumar2
+```
+
+When you create a branch or MR in `dcm`, `jferna22` will be auto-suggested as assignee.
+
+### Failure Webhook Notification
+
+If `WEBHOOK_URL` is set, the script sends a notification when a push fails (in addition to the success notification):
+
+```bash
+export GIT_FLOW_WEBHOOK_URL=https://outlook.office.com/webhook/...
+./git_flow.sh --push --mr
+# Sends failure notification if push is rejected
+```
+
+Works with both Microsoft Teams and Slack webhooks.
+
+### Template File Loading
+
+Load commit messages or MR descriptions from template files:
+
+```bash
+# Commit message from template
+./git_flow.sh --commit-template commit_msg.txt --all --push --mr
+
+# MR description from template
+./git_flow.sh --mr-template mr_description.md --push --mr
+```
+
+Template files are plain text. For commit templates, the content is used as the commit description (the `WI: <JIRA-ID>:` prefix is added automatically). For MR templates, the content is used as the full MR description.
+
+### Remote Prune
+
+Prune stale remote-tracking branches (branches deleted on remote but still tracked locally):
+
+```bash
+./git_flow.sh --prune-remote --push --mr
+```
+1. Run `git remote prune <remote>` to remove stale remote-tracking refs
+2. Detect local branches that tracked deleted remote branches
+3. Offer to delete those stale local branches (interactive, can be skipped with `--yes`)
+
+### Configuration Validation (`--validate-config`)
+
+Validate your `.git_flowrc` files and environment variables before using the script:
+
+```bash
+./git_flow.sh --validate-config
+```
+
+This checks:
+- `.git_flowrc` files in repo root and home directory
+- All environment variables (GIT_FLOW_BASE, GIT_FLOW_REMOTE, GIT_FLOW_JIRA_URL, etc.)
+- Git user.name and user.email configuration
+- Configured git remotes
+- Availability of optional CLI tools (glab, gh, curl)
+
+### Shell Completion (`--completion`)
+
+Generate a bash/zsh completion script for tab-completing all flags:
+
+```bash
+# Source in your shell:
+source <(./git_flow.sh --completion)
+
+# Or add to your .bashrc / .zshrc:
+echo 'source <(./git_flow.sh --completion)' >> ~/.bashrc
+```
+
+### Pre-Push Hook (`--install-push-hook`)
+
+Install a `pre-push` git hook that runs safety checks before every push:
+
+```bash
+./git_flow.sh --install-push-hook
+```
+
+The hook checks:
+- No uncommitted changes
+- Not pushing to a protected branch (main, master, develop, release/*)
+- All commit messages match the `WI: <JIRA-ID>: <description>` format
+
+Bypass with `git push --no-verify` (not recommended).
+
+### Template Variable Substitution
+
+Template files support variable substitution:
+
+| Variable | Replaced With |
+|----------|-------------|
+| `{JIRA_ID}` | The Jira ticket ID (e.g. `OSKDC33837-14809`) |
+| `{BRANCH}` | Current branch name |
+| `{DESC}` | Branch description |
+| `{TYPE}` | Conventional commit type (e.g. `fix`, `feat`) |
+| `{BASE_BRANCH}` | Target base branch (e.g. `develop`) |
+| `{REMOTE}` | Remote name (e.g. `origin`) |
+
+Example commit template (`commit_msg.txt`):
+```
+{FIX}: {JIRA_ID}: {DESC}
+
+Fixes {JIRA_ID} on branch {BRANCH}.
+```
+
+Example MR template (`mr_description.md`):
+```
+## MR for {JIRA_ID}
+
+Branch: {BRANCH} -> {BASE_BRANCH}
+Remote: {REMOTE}
+
+Changes:
+- Description here
+```
 
 ---
 
