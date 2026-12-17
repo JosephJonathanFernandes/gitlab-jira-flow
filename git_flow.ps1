@@ -1,6 +1,9 @@
 <#
 .SYNOPSIS
-  git_flow.ps1 v2.2.0 - AUTOSAR & GitLab workflow assistant for main + nested component repos.
+  git_flow.ps1 v2.2.0 (LEGACY - deprecated in git_flow v3.1.0) - AUTOSAR & GitLab workflow assistant for main + nested component repos.
+
+  NOTE: New features are implemented only in git_flow.sh (Git Bash / WSL / Linux / macOS).
+  This PowerShell version is kept for basic workflow compatibility and will not receive new features.
 
 .DESCRIPTION
   Run from your Main Repo root (or inside any component) with no arguments for the

@@ -1,4 +1,4 @@
-# AUTOSAR Git + Jira + GitLab Complete Documentation (`git_flow` v3.0)
+# AUTOSAR Git + Jira + GitLab Complete Documentation (`git_flow` v3.1.0)
 
 This document covers every detail of the `git_flow` workflow assistant: why it exists, where to put it, how to run it, every screen and prompt in sequence, every safety check and edge case, all command-line flags, environment variables, exit codes, and recovery steps.
 
@@ -56,9 +56,10 @@ Copy these files into your **Main AUTOSAR Project Root folder**:
 My_AUTOSAR_Project/                <-- Place all git_flow files HERE (Main Repo Root)
  ├── .git/                         (Main repository)
  ├── .repo/                        (Optional .repo directory)
- ├── git_flow.bat                  <-- Windows launcher (PowerShell / CMD / Double-click)
- ├── git_flow.ps1                  <-- PowerShell engine (Windows PowerShell 5.1+ / PS 7+)
- ├── git_flow.sh                   <-- Bash engine (Git Bash / WSL / Linux / macOS)
+ ├── git_flow.bat                  <-- Windows launcher (legacy, see deprecation note below)
+ ├── git_flow.ps1                  <-- PowerShell engine (legacy, see deprecation note below)
+ ├── git_flow.sh                   <-- Bash engine — canonical, fully-featured (Git Bash / WSL / Linux / macOS)
+ ├── .gitattributes                <-- Line-ending rules (.sh/.md = LF, .ps1/.bat = CRLF)
  ├── GIT_FLOW_PLAYBOOK.md          <-- This documentation
  └── components/                   (Nested AUTOSAR component folders)
       ├── can/                     (.git inside)
@@ -70,6 +71,13 @@ My_AUTOSAR_Project/                <-- Place all git_flow files HERE (Main Repo 
 Many corporate Windows laptops block `.ps1` scripts by default with:
 `File git_flow.ps1 cannot be loaded. The file is not digitally signed (PSSecurityException).`
 Running **`.\git_flow.bat`** automatically invokes PowerShell with `-NoProfile -ExecutionPolicy Bypass` for that single run—so it works on every Windows PC without admin rights. It also pauses before closing if someone double-clicks `git_flow.bat` in Windows File Explorer.
+
+> **Deprecation note (v3.1.0):** `git_flow.ps1` / `git_flow.bat` are now **legacy**. All new features
+> (`.git_flowrc`, `--jira-status`, `--repo-status`, `--worktree`, webhooks, `--squash`, conventional
+> commit prefixes, template files, shell completion, `--validate-config`, pre-push hook, and menu
+> failure resilience) are implemented **only in `git_flow.sh`**. To avoid maintaining two engines in
+> parallel, standardize on `git_flow.sh` via **Git Bash or WSL** on Windows. The `.ps1`/`.bat` files
+> remain in the repo for basic workflow compatibility but will not receive new features.
 
 ---
 

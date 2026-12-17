@@ -31,7 +31,7 @@ fi
 
 set -Eeuo pipefail
 
-readonly VERSION="3.0.0"
+readonly VERSION="3.1.0"
 readonly EX_USAGE=2 EX_NOTFOUND=3 EX_STATE=4 EX_NETWORK=5 EX_PROTECTED=6 EX_GIT=7 EX_MR=8 EX_ABORT=130
 
 # ------------------------------------------------------------ configuration ---
@@ -56,8 +56,8 @@ load_config() {
   for cf in "$WORKSPACE_ROOT/.git_flowrc" "$HOME/.git_flowrc"; do
     if [[ -f "$cf" ]]; then config_file="$cf"; break; fi
   done
-  [[ -z "$config_file" ]] && return 0
 
+  if [[ -n "$config_file" ]]; then
   info "Loading config from: $config_file"
   while IFS='=' read -r key value; do
     # Skip comments and empty lines
@@ -88,8 +88,9 @@ load_config() {
     JIRA_REGEX="^${JIRA_PATTERN}\$"
     BRANCH_REGEX="^((feature|bugfix|hotfix)/)?${JIRA_PATTERN}-.+\$"
   done < "$config_file"
+  fi
 
-  # Apply hardcoded defaults for anything still unset
+  # Apply hardcoded defaults for anything still unset (must run even with no config file)
   BASE_BRANCH="${BASE_BRANCH:-develop}"
   DEFAULT_REMOTE="${DEFAULT_REMOTE:-origin}"
   REMOTE="$DEFAULT_REMOTE"
@@ -97,7 +98,9 @@ load_config() {
   JIRA_REGEX="^${JIRA_PATTERN}\$"
   BRANCH_REGEX="^((feature|bugfix|hotfix)/)?${JIRA_PATTERN}-.+\$"
   MAX_DEPTH="${MAX_DEPTH:-10}"
-  EXCLUDE_DIRS=".repo node_modules build out dist target .venv venv __pycache__ .cache .gradle .idea .vscode .tox .mypy_cache .next ${GIT_FLOW_EXCLUDES:-}"
+  # EXCLUDE_DIRS already holds the built-in base list, plus any GIT_FLOW_EXCLUDES
+  # appended from the config file above; append env excludes once here.
+  EXCLUDE_DIRS="${EXCLUDE_DIRS} ${GIT_FLOW_EXCLUDES:-}"
 }
 
 # ------------------------------------------------------------------- state ----
@@ -585,7 +588,7 @@ show_workspace_health() {
       while IFS= read -r p; do
         st="${p:0:2}"
         case "$st" in
-          ??) u=$((u + 1)) ;;   # untracked
+          "??") u=$((u + 1)) ;;   # untracked
           *D*) d=$((d + 1)) ;;  # deleted (in any position)
           *)  m=$((m + 1)) ;;   # modified/added/etc
         esac
@@ -2787,7 +2790,7 @@ do_repo_status() {
     while IFS= read -r p; do
       st="${p:0:2}"
       case "$st" in
-        ??) u=$((u + 1)) ;;
+        "??") u=$((u + 1)) ;;
         *D*) d=$((d + 1)) ;;
         *)  m=$((m + 1)) ;;
       esac
@@ -2835,7 +2838,7 @@ do_repo_status() {
   fi
   if [[ -n "$rem" ]]; then
     url=$(git remote get-url "$rem" 2>/dev/null || true)
-    printf '%sRemote  : %s%s%s\n' "$C_CYAN" "$C_BOLD" "${rem}${url:+ ($url)}" "$C_RESET" "$C_RESET"
+    printf '%sRemote  : %s%s%s\n' "$C_CYAN" "$C_BOLD" "${rem}${url:+ ($url)}" "$C_RESET"
     if git rev-parse --verify --quiet "refs/remotes/$rem/$BASE_BRANCH^{commit}" >/dev/null 2>&1; then
       if [[ -n "$br" && "$br" != "$BASE_BRANCH" ]]; then
         ahead=$(git rev-list --count "$rem/$BASE_BRANCH..HEAD" -- 2>/dev/null || echo 0)
