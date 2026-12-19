@@ -31,7 +31,7 @@ fi
 
 set -Eeuo pipefail
 
-readonly VERSION="3.1.0"
+readonly VERSION="3.1.1"
 readonly EX_USAGE=2 EX_NOTFOUND=3 EX_STATE=4 EX_NETWORK=5 EX_PROTECTED=6 EX_GIT=7 EX_MR=8 EX_ABORT=130
 
 # ------------------------------------------------------------ configuration ---
@@ -1486,6 +1486,20 @@ resolve_commit_jira() {
   LAST_JIRA_ID="$JIRA_ID"
 }
 
+# Substitute {JIRA_ID} {BRANCH} {DESC} {TYPE} {BASE_BRANCH} {REMOTE} placeholders.
+# Uses native bash replacement (not sed) so values containing '/' such as
+# "feature/PROJ-123-title" branch names cannot break the substitution.
+substitute_template_vars() {
+  local text="$1"
+  text="${text//\{JIRA_ID\}/${JIRA_ID:-}}"
+  text="${text//\{BRANCH\}/${CUR_BRANCH:-}}"
+  text="${text//\{DESC\}/${DESC:-}}"
+  text="${text//\{TYPE\}/${CONVENTIONAL_PREFIX:-}}"
+  text="${text//\{BASE_BRANCH\}/${BASE_BRANCH}}"
+  text="${text//\{REMOTE\}/${REMOTE}}"
+  printf '%s' "$text"
+}
+
 format_commit_message() {
   # Load commit message from template file if specified
   if [[ -n "$COMMIT_TEMPLATE" && -z "$COMMIT_MSG" && -f "$COMMIT_TEMPLATE" ]]; then
@@ -1497,13 +1511,7 @@ format_commit_message() {
 
   # Template variable substitution for commit messages
   if [[ -n "$COMMIT_MSG" ]]; then
-    COMMIT_MSG=$(printf '%s' "$COMMIT_MSG" \
-      | sed "s/{JIRA_ID}/${JIRA_ID:-}/g" \
-      | sed "s/{BRANCH}/${CUR_BRANCH:-}/g" \
-      | sed "s/{DESC}/${DESC:-}/g" \
-      | sed "s/{TYPE}/${CONVENTIONAL_PREFIX:-}/g" \
-      | sed "s/{BASE_BRANCH}/${BASE_BRANCH}/g" \
-      | sed "s/{REMOTE}/${REMOTE}/g")
+    COMMIT_MSG=$(substitute_template_vars "$COMMIT_MSG")
     info "Applied template variables to commit message."
   fi
 
@@ -2021,18 +2029,6 @@ build_mr_metadata() {
     die "$EX_STATE" "MR template file not found: $MR_TEMPLATE"
   fi
 
-  # Template variable substitution for MR description
-  if [[ -n "$MR_TEMPLATE" && -n "$MR_BODY" ]]; then
-    MR_BODY=$(printf '%s' "$MR_BODY" \
-      | sed "s/{JIRA_ID}/${JIRA_ID:-}/g" \
-      | sed "s/{BRANCH}/${CUR_BRANCH:-}/g" \
-      | sed "s/{BASE_BRANCH}/${BASE_BRANCH}/g" \
-      | sed "s/{REMOTE}/${REMOTE}/g" \
-      | sed "s/{DESC}/${DESC:-}/g" \
-      | sed "s/{TYPE}/${CONVENTIONAL_PREFIX:-}/g")
-    info "Applied template variables to MR description."
-  fi
-
   local base_ref="$REMOTE/$BASE_BRANCH" human nl last jira subj
   jira="$JIRA_ID"
   if [[ -z "$jira" ]]; then
@@ -2069,7 +2065,15 @@ build_mr_metadata() {
   else
     MR_TITLE="${subj:-${jira:-$CUR_BRANCH}}"
   fi
-  MR_BODY=$(mr_body_template)
+  # Use the template-file body when --mr-template was given; otherwise generate
+  # the default body. Substitute template variables only after JIRA_ID is resolved.
+  if [[ -n "$MR_TEMPLATE" ]]; then
+    JIRA_ID="${JIRA_ID:-$jira}"
+    MR_BODY=$(substitute_template_vars "$MR_BODY")
+    info "Applied template variables to MR description."
+  else
+    MR_BODY=$(mr_body_template)
+  fi
   local qa="" ah="" rh=""
   if [[ -n "$ASSIGNEE" ]]; then
     ah=$(format_gitlab_handles "$ASSIGNEE")
