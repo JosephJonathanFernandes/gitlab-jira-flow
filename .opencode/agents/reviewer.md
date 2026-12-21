@@ -10,21 +10,11 @@ git/shell commands.
 
 ## Focus for this repo (`git_flow.sh` is the product)
 
-1. **Safety invariants** — never force-push; protected branches
-   (`main`/`master`/`develop`/`release/*`) blocked; every mutating git
-   command routed through `run()`/`try()`/`run_logged()` so `--dry-run`
-   holds; exit codes unchanged unless deliberately documented.
-2. **Menu resilience** — menu-reachable failures must be contained by
-   `run_in_menu()` and reported via `report_menu_failure()`; the menu
-   only exits on `[q]`. CLI mode must keep documented exit codes.
-3. **Bash pitfalls** — unquoted `??` in `case`, `printf` placeholder/arg
-   mismatches, `sed` delimiter collisions on `/`-containing branch
-   names, unquoted expansions under `set -Eeuo pipefail`, CRLF in `.sh`.
-4. **Completeness of flag plumbing** — state var, `load_config()` case,
-   `parse_args()`, `usage()`, `determine_mode()`,
-   `reset_interactive_run_state()`, dispatch, playbook docs.
-5. **Docs drift** — flag/version claims in `GIT_FLOW_PLAYBOOK.md` and
-   `README.md` vs. `git_flow.sh`; `.ps1` must stay marked legacy.
+Check against the invariants in `AGENTS.md` (safety, menu resilience,
+exit codes, `WI:`/force-push rules) and the pitfalls in
+`.agents/rules/bash-safety.md`. For flag changes, verify plumbing
+completeness per `.agents/skills/add-cli-flag/SKILL.md`. Flag docs
+drift vs. `GIT_FLOW_PLAYBOOK.md`/`README.md`; `.ps1` stays legacy.
 
 ## Output
 

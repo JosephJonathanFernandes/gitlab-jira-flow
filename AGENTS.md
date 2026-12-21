@@ -34,8 +34,8 @@ bash git_flow.sh -c <comp> --branch -j PROJ-123 -d "test check" --dry-run --no-f
 ## Architecture invariants (do not break)
 
 - `git_flow.sh` is one file: config/state at top (`VERSION`, exit codes
-  `EX_*` at lines 34–35), then helpers, feature functions, dispatch
-  (`run_selected_action()`, line 3837), `main()` (line 3886).
+  `EX_*`), then helpers, feature functions, dispatch
+  (`run_selected_action()`), `main()`.
 - **Exit codes are an API:** 0 ok · 2 usage · 3 not-found · 4 state ·
   5 network/auth · 6 protected · 7 git · 8 MR-failed · 130 aborted.
   Change them only deliberately, and update the playbook §8.
@@ -43,9 +43,9 @@ bash git_flow.sh -c <comp> --branch -j PROJ-123 -d "test check" --dry-run --no-f
   through `run()` / `try()` / `run_logged()` so `--dry-run` prints instead
   of executing. **Never** bypass this for a new mutating command.
 - **Menu resilience:** interactive actions run isolated via `run_in_menu()`
-  (line 162) and failures go through `report_menu_failure()` (line 172) —
-  the menu must never exit on failure; only `[q]` exits. CLI/non-menu mode
-  keeps the documented exit codes.
+  and failures go through `report_menu_failure()` — the menu must never
+  exit on failure; only `[q]` exits. CLI/non-menu mode keeps the
+  documented exit codes.
 - **Never force-push** (no `--force` push; `--force-with-lease` is only
   ever suggested in a hint). Never commit/push on protected branches
   (`main`, `master`, `develop`, `release/*`).
@@ -63,10 +63,9 @@ bash git_flow.sh -c <comp> --branch -j PROJ-123 -d "test check" --dry-run --no-f
   On Windows PowerShell, `bash` is WSL — `/tmp` does not persist across
   separate invocations, and `&&`/`|` quoting mangles inline `bash -c`.
   Prefer script files over inline `bash -c '...'`.
-- Bash glob traps: unquoted `??` in `case` matches any 2 chars (quote it
-  as `"??"`); `printf` reuses its format if given extra args; `sed s/…/…/`
-  breaks when replacements contain `/` (branch names!) — use
-  `substitute_template_vars()` (line 1492, native bash substitution).
+- Bash traps (`"??"` glob, `printf` arg recycling, `sed` delimiter
+  collisions on `/` in branch names): see `.agents/rules/bash-safety.md`;
+  use `substitute_template_vars()` (native bash) for substitutions.
 - WSL git identity (`user.name`/`user.email`) is separate from Windows git;
   `--validate-config` will flag it. Set repo-locally for tests.
 - `git_flow.ps1` intentionally lags: do not port features there unless

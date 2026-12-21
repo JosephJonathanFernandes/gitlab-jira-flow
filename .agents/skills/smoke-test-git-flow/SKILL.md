@@ -44,14 +44,18 @@ committing.
     `fix: WI: PROJ-123: handle PROJ-123 on feature/PROJ-123-test type fix`
     in dry-run output; branch is deleted afterwards.
 
-## Menu resilience (manual / PTY, not in the script)
+## Menu resilience (PTY harness)
 
-The script cannot drive a TTY. Verify interactively at least once per
-release: run `./git_flow.sh`, pick any repo, choose an action that will
-fail (e.g. `[6]` Undo with nothing to undo), confirm the failure reason
-prints, you return to the **same repo's menu**, and only `q` exits
-(exit code 0). Piping stdin does **not** test this — it forces
-non-interactive mode.
+```bash
+python3 .agents/skills/smoke-test-git-flow/scripts/test_menu_pty.py
+```
+
+Drives the real menu in a pseudo-terminal: selects a repo, picks `[6]`
+Undo (expected to fail safely), then `q`. Asserts the failure is
+reported (`Action failed`), the menu is shown again, and the process
+exits 0 only on quit. Requires a TTY-capable environment
+(Linux/WSL/Git Bash python3) — piping stdin does **not** test this,
+as it forces non-interactive mode. Run at least once per release.
 
 ## Gotchas
 
