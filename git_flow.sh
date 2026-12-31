@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# git_flow.sh  v2.2.0 - AUTOSAR & GitLab workflow assistant for main + nested repos
+# git_flow.sh  - AUTOSAR & GitLab workflow assistant for main + nested repos (version: see VERSION below, --version)
 #
 #   * Run from your Main Repo root (or inside any component) with no arguments for
 #     the interactive workspace dashboard & menu, OR script it via flags.
@@ -10,7 +10,7 @@
 #       - Finding 'develop' on the remote (even when 'git branch' does not list it),
 #         checking out local 'develop', and pulling latest changes before branching
 #       - Enforcing <JIRA-ID>-<title> or <feature|bugfix|hotfix>/<JIRA-ID>-<title>
-#       - Enforcing "<JIRA-ID>: <description>" commit messages (and fixing manual commits)
+#       - Enforcing "WI: <JIRA-ID>: <description>" commit messages (and fixing manual commits)
 #       - Interactive selective file staging (pick individual files if not staging all)
 #       - Pushing with 'git push --set-upstream' and creating/opening GitLab MRs
 #

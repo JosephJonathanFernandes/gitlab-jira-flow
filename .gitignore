@@ -1,0 +1,18 @@
+# NOTE: git_flow.sh / git_flow.ps1 / git_flow.bat / GIT_FLOW_PLAYBOOK.md ARE
+# tracked in this repo and must never be gitignored here. The playbook
+# (§10 Step 0) covers excluding *local copies* deployed into an AUTOSAR
+# Main Project Root via that repo's .git/info/exclude instead.
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Local test scratch
+smoke_out.txt
+tpl_out*.txt

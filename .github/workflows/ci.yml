@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Syntax + smoke test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Syntax check (bash -n)
+        run: bash -n git_flow.sh
+
+      - name: Version matches VERSION constant
+        run: |
+          script_version="$(grep -oE 'readonly VERSION="[0-9.]+"' git_flow.sh | cut -d'"' -f2)"
+          cli_version="$(bash git_flow.sh --version)"
+          echo "script=$script_version cli=$cli_version"
+          test "$script_version" = "$cli_version"
+
+      - name: Smoke test suite
+        run: bash .agents/skills/smoke-test-git-flow/scripts/smoke-test.sh
+
+      - name: Menu-resilience PTY test
+        run: python3 .agents/skills/smoke-test-git-flow/scripts/test_menu_pty.py
