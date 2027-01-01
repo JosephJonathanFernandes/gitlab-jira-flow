@@ -7,6 +7,23 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 `git_flow.sh` is the canonical engine; `git_flow.ps1`/`git_flow.bat` are
 legacy since v3.1.0 and receive no new features.
 
+## [Unreleased]
+
+### Added
+- Professional repo polish: README rewrite, `CHANGELOG.md`,
+  `CONTRIBUTING.md`, `SECURITY.md`, MIT `LICENSE`, badges, GitHub topics,
+  and a CI workflow (`bash -n`, version check, smoke suite, PTY test).
+- AI agent configuration: `AGENTS.md`, `.agents/skills/`, `.agents/rules/`,
+  reviewer agents (Antigravity + OpenCode), slash commands.
+- Committed PTY menu-resilience harness at
+  `.agents/skills/smoke-test-git-flow/scripts/test_menu_pty.py`.
+
+### Fixed
+- Smoke-test template check now creates a probe file so it also passes
+  on a pristine clone / CI checkout.
+- Agent-config audit: dropped stale-prone exact line-number citations
+  from `AGENTS.md`; trimmed duplicated reviewer/concept checks.
+
 ## [3.1.1] — 2026-12-19
 
 ### Fixed
@@ -16,10 +33,6 @@ legacy since v3.1.0 and receive no new features.
 - `--mr-template` content was silently overwritten by the generated
   default MR body; template body is now used (substituted after the
   Jira ID resolves).
-- Agent-config audit: dropped stale-prone exact line-number citations
-  from `AGENTS.md`; trimmed duplicated reviewer/concept checks;
-  committed the PTY menu-resilience harness as
-  `.agents/skills/smoke-test-git-flow/scripts/test_menu_pty.py`.
 
 ## [3.1.0] — 2026-12-17
 
@@ -38,10 +51,6 @@ legacy since v3.1.0 and receive no new features.
 - `--commit-template` / `--mr-template` with `{JIRA_ID}`, `{BRANCH}`,
   `{DESC}`, `{TYPE}`, `{BASE_BRANCH}`, `{REMOTE}` substitution.
 - `--jira-status <ID>`, `--repo-status <name>`, sync-diff in repo status.
-- AI agent configuration: `AGENTS.md`, `.agents/skills/`, `.agents/rules/`,
-  reviewer agents (Antigravity + OpenCode), slash commands.
-- Professional repo polish: README rewrite, `.gitignore`, `SECURITY.md`,
-  GitHub topics, CI workflow.
 
 ### Fixed
 - `load_config()` skipped hardcoded defaults when no `.git_flowrc`
