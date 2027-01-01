@@ -72,6 +72,9 @@ echo "== template substitution (throwaway feature branch) =="
 printf 'handle {JIRA_ID} on {BRANCH} type {TYPE}\n' > /tmp/gf_commit_template.txt
 printf 'MR for {JIRA_ID} branch {BRANCH} base {BASE_BRANCH} remote {REMOTE}\n' > /tmp/gf_mr_template.md
 if git checkout -q -b feature/PROJ-123-test 2>/dev/null; then
+  # Ensure there is something to commit even in a pristine clone/CI checkout
+  # (locally this test previously passed only thanks to unrelated dirty files).
+  printf '\ntemplate smoke test\n' >> .gf-template-probe.txt
   bash git_flow.sh -c "$(basename "$PWD")" --commit --commit-template /tmp/gf_commit_template.txt \
     --all --base main --dry-run --no-fetch -y -j PROJ-123 --conventional-type fix > /tmp/gf_tpl.txt 2>&1
   check_contains "commit template + conventional prefix" /tmp/gf_tpl.txt "fix: WI: PROJ-123: handle PROJ-123 on feature/PROJ-123-test type fix"
@@ -79,6 +82,7 @@ if git checkout -q -b feature/PROJ-123-test 2>/dev/null; then
   check_contains "MR template substitution" /tmp/gf_mrt.txt "MR for PROJ-123 branch feature/PROJ-123-test"
   git checkout -q main >/dev/null 2>&1 || git checkout -q - 2>/dev/null
   git branch -D feature/PROJ-123-test >/dev/null 2>&1
+  rm -f .gf-template-probe.txt
 else
   bad "could not create throwaway feature branch for template test"
 fi
